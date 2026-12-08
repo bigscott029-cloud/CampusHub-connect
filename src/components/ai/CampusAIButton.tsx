@@ -158,8 +158,14 @@ const CampusAIButton = () => {
           </CardContent>
         </Card>
       )}
-      <Button className="fixed bottom-4 right-4 z-50 h-14 w-14 rounded-full shadow-xl hover:scale-105 transition-transform" size="icon" variant="hero" onClick={() => setOpen((current) => !current)}>
-        <Bot className="h-7 w-7" />
+      <Button
+        title="Campus AI Assistant"
+        className="fixed bottom-[86px] left-4 md:left-auto md:bottom-5 md:right-5 z-30 h-11 w-11 md:h-14 md:w-14 rounded-full shadow-xl hover:scale-105 transition-transform"
+        size="icon"
+        variant="hero"
+        onClick={() => setOpen((current) => !current)}
+      >
+        <Bot className="h-5 w-5 md:h-7 md:w-7" />
       </Button>
     </>
   );

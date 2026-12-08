@@ -38,10 +38,10 @@ import {
 import { cn } from "@/lib/utils";
 
 const mainNavItems = [
-  { title: "Dashboard", url: "/dashboard", icon: LayoutDashboard },
-  { title: "Campus Gists", url: "/feed", icon: Newspaper },
+  { title: "Home", url: "/feed", icon: Home },
+  { title: "Overview", url: "/dashboard", icon: LayoutDashboard },
   { title: "Anonymous Zone", url: "/anonymous", icon: Ghost },
-  { title: "Hostel Hub", url: "/hostel", icon: Home },
+  { title: "Hostel Hub", url: "/hostel", icon: Newspaper },
   { title: "Marketplace", url: "/marketplace", icon: ShoppingBag },
   { title: "Messages", url: "/messages", icon: MessageCircle },
   { title: "Academic", url: "/academic", icon: BookOpen },
@@ -64,11 +64,12 @@ const DashboardSidebar = () => {
     queryKey: ["sidebar-roles", user?.id],
     enabled: Boolean(user),
     queryFn: async () => {
-      const { data } = await (supabase as any)
+      if (!user?.id) return [];
+      const { data } = await supabase
         .from("user_roles")
         .select("role")
-        .eq("user_id", user?.id);
-      return (data ?? []).map((item: { role: string }) => item.role);
+        .eq("user_id", user.id);
+      return (data ?? []).map((item) => item.role);
     },
   });
   const canSeeAdmin = (rolesQuery.data ?? []).some((role) => ["super_admin", "moderator", "sub_admin", "university_admin"].includes(role));
@@ -121,7 +122,19 @@ const DashboardSidebar = () => {
               {mainNavItems.map((item) => (
                 <SidebarMenuItem key={item.title}>
                   <SidebarMenuButton asChild isActive={isActive(item.url)} tooltip={item.title}>
-                    <NavLink to={item.url} className="flex items-center gap-3">
+                    <NavLink
+                      to={item.url}
+                      onClick={() => {
+                        if (item.url === "/feed" && isActive(item.url)) {
+                          if (window.scrollY > 24) {
+                            window.scrollTo({ top: 0, behavior: "smooth" });
+                          } else {
+                            window.dispatchEvent(new CustomEvent("campushub:refresh-feed"));
+                          }
+                        }
+                      }}
+                      className="flex items-center gap-3"
+                    >
                       <item.icon className="w-5 h-5" />
                       {!isCollapsed && <span>{item.title}</span>}
                     </NavLink>
@@ -141,7 +154,19 @@ const DashboardSidebar = () => {
               {accountItems.map((item) => (
                 <SidebarMenuItem key={item.title}>
                   <SidebarMenuButton asChild isActive={isActive(item.url)} tooltip={item.title}>
-                    <NavLink to={item.url} className="flex items-center gap-3">
+                    <NavLink
+                      to={item.url}
+                      onClick={() => {
+                        if (item.url === "/feed" && isActive(item.url)) {
+                          if (window.scrollY > 24) {
+                            window.scrollTo({ top: 0, behavior: "smooth" });
+                          } else {
+                            window.dispatchEvent(new CustomEvent("campushub:refresh-feed"));
+                          }
+                        }
+                      }}
+                      className="flex items-center gap-3"
+                    >
                       <item.icon className="w-5 h-5" />
                       {!isCollapsed && <span>{item.title}</span>}
                     </NavLink>

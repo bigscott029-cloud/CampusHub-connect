@@ -51,7 +51,7 @@ const Login = () => {
         title: "Welcome back!",
         description: "You've successfully logged in.",
       });
-      navigate("/dashboard");
+      navigate("/feed");
     }
 
     setIsLoading(false);

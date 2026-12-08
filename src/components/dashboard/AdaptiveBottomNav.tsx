@@ -1,6 +1,6 @@
 import { useLocation, NavLink } from "react-router-dom";
 import {
-  Newspaper,
+  Home,
   MessageCircle,
   ShoppingBag,
   BookOpen,
@@ -20,7 +20,7 @@ interface AdaptiveBottomNavProps {
 interface NavItemConfig {
   title: string;
   url: string;
-  icon: typeof Newspaper;
+  icon: typeof Home;
   isAction?: boolean;
 }
 
@@ -76,7 +76,7 @@ export const AdaptiveBottomNav = ({ onOpenMore }: AdaptiveBottomNavProps) => {
     ];
   } else if (userCategory === "community") {
     personaNavItems = [
-      { title: "Feed", url: "/feed", icon: Newspaper },
+      { title: "Home", url: "/feed", icon: Home },
       { title: "Explore", url: "/explore", icon: Compass },
       { title: "Market", url: "/marketplace", icon: ShoppingBag },
       { title: "Chats", url: "/messages", icon: MessageCircle },
@@ -84,7 +84,7 @@ export const AdaptiveBottomNav = ({ onOpenMore }: AdaptiveBottomNavProps) => {
   } else {
     // Default Student Hub
     personaNavItems = [
-      { title: "Gists", url: "/feed", icon: Newspaper },
+      { title: "Home", url: "/feed", icon: Home },
       { title: "Chats", url: "/messages", icon: MessageCircle },
       { title: "Market", url: "/marketplace", icon: ShoppingBag },
       { title: "Academic", url: "/academic", icon: BookOpen },
@@ -98,7 +98,11 @@ export const AdaptiveBottomNav = ({ onOpenMore }: AdaptiveBottomNavProps) => {
 
   const handleItemClick = (url: string, active: boolean) => {
     if (url === "/feed" && active) {
-      window.scrollTo({ top: 0, behavior: "smooth" });
+      if (window.scrollY > 24) {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      } else {
+        window.dispatchEvent(new CustomEvent("campushub:refresh-feed"));
+      }
     } else if (url === "/messages") {
       window.dispatchEvent(new CustomEvent("campushub:reset-chat-selection"));
       if (active) {

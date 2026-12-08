@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { Outlet, Link } from "react-router-dom";
+import { Outlet, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import DashboardSidebar from "@/components/dashboard/DashboardSidebar";
@@ -16,6 +16,8 @@ import { supabase } from "@/integrations/supabase/client";
 
 const DashboardLayout = () => {
   const { user, isEmailVerified, gracePeriodDaysRemaining } = useAuth();
+  const location = useLocation();
+  const isFeedPage = location.pathname === "/feed";
   useInactivityLogout();
   const [moreDrawerOpen, setMoreDrawerOpen] = useState(false);
   const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
@@ -26,6 +28,7 @@ const DashboardLayout = () => {
 
   const lastScrollY = useRef(0);
   const touchStartX = useRef<number | null>(null);
+  const touchStartY = useRef<number | null>(null);
 
   // Unread notifications count
   const notifCountQuery = useQuery({
@@ -65,23 +68,29 @@ const DashboardLayout = () => {
     return () => window.removeEventListener("scroll", handleScroll);
   }, []);
 
-  // X-Style Left Edge Swipe Detection
+  // X-Style Left Edge Swipe Detection (guarded against diagonal vertical scrolling)
   useEffect(() => {
     const handleTouchStart = (e: TouchEvent) => {
-      // If user starts touch within 35px of left screen edge
-      if (e.touches[0].clientX < 35) {
+      if (e.touches[0].clientX < 24) {
         touchStartX.current = e.touches[0].clientX;
+        touchStartY.current = e.touches[0].clientY;
       } else {
         touchStartX.current = null;
+        touchStartY.current = null;
       }
     };
 
     const handleTouchMove = (e: TouchEvent) => {
-      if (touchStartX.current !== null) {
+      if (touchStartX.current !== null && touchStartY.current !== null) {
         const deltaX = e.touches[0].clientX - touchStartX.current;
-        if (deltaX > 45) {
+        const deltaY = Math.abs(e.touches[0].clientY - touchStartY.current);
+        if (deltaX > 55 && deltaY < 28) {
           setLeftDrawerOpen(true);
           touchStartX.current = null;
+          touchStartY.current = null;
+        } else if (deltaY > 30) {
+          touchStartX.current = null;
+          touchStartY.current = null;
         }
       }
     };
@@ -96,13 +105,13 @@ const DashboardLayout = () => {
 
   return (
     <SidebarProvider>
-      <div className="min-h-screen flex w-full bg-background overflow-x-hidden">
+      <div className="min-h-screen flex w-full max-w-full bg-background overflow-x-clip">
         <DashboardSidebar />
-        <main className="flex-1 flex flex-col min-w-0 w-full overflow-x-hidden">
-          {/* Mobile Top Header (X-Style: Logo Center, Place Ad Left, Bell Right) */}
+        <main className="flex-1 flex flex-col min-w-0 w-full max-w-full overflow-x-clip">
+          {/* Mobile Top Header (X-Style: scrolls away naturally on Feed so For You/Following pins cleanly at top-0) */}
           <header
-            className={`md:hidden h-14 border-b border-border/50 flex items-center justify-between px-3.5 bg-background/90 backdrop-blur-xl sticky top-0 z-40 transition-transform duration-300 ${
-              headerVisible ? "translate-y-0" : "-translate-y-full"
+            className={`md:hidden h-14 border-b border-border/50 flex items-center justify-between px-3.5 bg-background/90 backdrop-blur-xl z-40 transition-transform duration-300 ${
+              isFeedPage ? "relative" : `sticky top-0 ${headerVisible ? "translate-y-0" : "-translate-y-full"}`
             }`}
           >
             {/* Left: Place Ad & Profile Drawer Trigger */}
@@ -177,8 +186,12 @@ const DashboardLayout = () => {
             </div>
           )}
 
-          {/* Main Page Area with pb-28 on mobile for safe-area & bottom dock */}
-          <div className="flex-1 w-full max-w-full px-2 sm:px-4 md:p-6 lg:p-8 pb-28 md:pb-8 overflow-x-hidden overflow-y-auto">
+          {/* Main Page Area with pb-24 on mobile for safe-area & bottom dock */}
+          <div
+            className={`flex-1 w-full max-w-full min-w-0 overflow-x-clip pb-24 md:pb-8 ${
+              isFeedPage ? "px-0 sm:px-4 md:px-6 md:py-4" : "px-3 sm:px-4 md:p-6 lg:p-8"
+            }`}
+          >
             <Outlet />
           </div>
 

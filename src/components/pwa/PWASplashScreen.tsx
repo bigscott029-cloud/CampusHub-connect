@@ -144,8 +144,6 @@ export const PWASplashScreen = ({ onDismiss, forceShow = false }: PWASplashScree
     onDismiss?.();
     if (destination) {
       navigate(destination);
-    } else if (user) {
-      navigate("/dashboard");
     } else {
       navigate("/feed");
     }
