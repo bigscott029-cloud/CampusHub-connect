@@ -13,6 +13,7 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { useAuth } from "@/hooks/useAuth";
 import useInactivityLogout from "@/hooks/useInactivityLogout";
 import { supabase } from "@/integrations/supabase/client";
+import { fetchUnreadMessagesTotal, UNREAD_SYNC_EVENT } from "@/lib/chatReadState";
 
 const DashboardLayout = () => {
   const { user, isEmailVerified, gracePeriodDaysRemaining } = useAuth();
@@ -49,6 +50,36 @@ const DashboardLayout = () => {
   });
 
   const unreadNotifs = notifCountQuery.data ?? 0;
+  const unreadMessagesNavQuery = useQuery({
+    queryKey: ["bottom-nav-unread", user?.id],
+    enabled: Boolean(user),
+    queryFn: async () => (user ? fetchUnreadMessagesTotal(user.id) : 0),
+  });
+  const totalBellCount = unreadNotifs + (unreadMessagesNavQuery.data ?? 0);
+
+  // Realtime sync for header notifications & unread messages
+  useEffect(() => {
+    if (!user?.id) return;
+    const syncUnread = () => unreadMessagesNavQuery.refetch();
+    const channel = supabase
+      .channel(`header-notifs-realtime-${user.id}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "notifications", filter: `user_id=eq.${user.id}` },
+        () => notifCountQuery.refetch(),
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "messages" },
+        syncUnread,
+      )
+      .subscribe();
+    window.addEventListener(UNREAD_SYNC_EVENT, syncUnread);
+    return () => {
+      supabase.removeChannel(channel);
+      window.removeEventListener(UNREAD_SYNC_EVENT, syncUnread);
+    };
+  }, [user?.id, notifCountQuery, unreadMessagesNavQuery]);
 
   // Hide-on-scroll-down, reveal-on-scroll-up (used for non-feed mobile pages)
   useEffect(() => {
@@ -173,8 +204,10 @@ const DashboardLayout = () => {
                 title="Notifications"
               >
                 <Bell className="w-5 h-5" />
-                {unreadNotifs > 0 && (
-                  <span className="absolute top-1.5 right-1.5 flex h-2 w-2 rounded-full bg-red-500 ring-2 ring-background" />
+                {totalBellCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] px-1 items-center justify-center rounded-full bg-red-500 text-[10px] font-bold text-white ring-2 ring-background tabular-nums">
+                    {totalBellCount > 99 ? "99+" : totalBellCount}
+                  </span>
                 )}
               </button>
             </div>

@@ -1,8 +1,9 @@
-import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { NavLink, useLocation } from "react-router-dom";
 import { useAuth } from "@/hooks/useAuth";
 import { supabase } from "@/integrations/supabase/client";
+import { fetchUnreadMessagesTotal, UNREAD_SYNC_EVENT } from "@/lib/chatReadState";
 import {
   Sidebar,
   SidebarContent,
@@ -58,8 +59,24 @@ const adminNavItem = { title: "Admin Panel", url: "/admin", icon: Shield };
 const DashboardSidebar = () => {
   const { user, signOut } = useAuth();
   const location = useLocation();
+  const queryClient = useQueryClient();
   const { state, toggleSidebar } = useSidebar();
   const isCollapsed = state === "collapsed";
+
+  const unreadMessagesQuery = useQuery({
+    queryKey: ["bottom-nav-unread", user?.id],
+    enabled: Boolean(user),
+    queryFn: async () => (user ? fetchUnreadMessagesTotal(user.id) : 0),
+  });
+
+  useEffect(() => {
+    if (!user?.id) return;
+    const sync = () => queryClient.invalidateQueries({ queryKey: ["bottom-nav-unread", user.id] });
+    window.addEventListener(UNREAD_SYNC_EVENT, sync);
+    return () => window.removeEventListener(UNREAD_SYNC_EVENT, sync);
+  }, [user?.id, queryClient]);
+
+  const unreadMessagesCount = unreadMessagesQuery.data ?? 0;
   const rolesQuery = useQuery({
     queryKey: ["sidebar-roles", user?.id],
     enabled: Boolean(user),
@@ -137,6 +154,11 @@ const DashboardSidebar = () => {
                     >
                       <item.icon className="w-5 h-5" />
                       {!isCollapsed && <span>{item.title}</span>}
+                      {item.url === "/messages" && unreadMessagesCount > 0 && (
+                        <span className="ml-auto flex h-5 min-w-[20px] px-1.5 items-center justify-center rounded-full bg-red-500 text-[11px] font-bold text-white tabular-nums">
+                          {unreadMessagesCount > 99 ? "99+" : unreadMessagesCount}
+                        </span>
+                      )}
                     </NavLink>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
@@ -169,6 +191,11 @@ const DashboardSidebar = () => {
                     >
                       <item.icon className="w-5 h-5" />
                       {!isCollapsed && <span>{item.title}</span>}
+                      {item.url === "/messages" && unreadMessagesCount > 0 && (
+                        <span className="ml-auto flex h-5 min-w-[20px] px-1.5 items-center justify-center rounded-full bg-red-500 text-[11px] font-bold text-white tabular-nums">
+                          {unreadMessagesCount > 99 ? "99+" : unreadMessagesCount}
+                        </span>
+                      )}
                     </NavLink>
                   </SidebarMenuButton>
                 </SidebarMenuItem>

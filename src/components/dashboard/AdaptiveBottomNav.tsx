@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useLocation, NavLink } from "react-router-dom";
 import {
   Home,
@@ -10,9 +11,10 @@ import {
   Search,
   Bell,
 } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
+import { fetchUnreadMessagesTotal, UNREAD_SYNC_EVENT } from "@/lib/chatReadState";
 
 interface AdaptiveBottomNavProps {
   onOpenMore?: () => void;
@@ -26,6 +28,7 @@ interface NavItemConfig {
 
 export const AdaptiveBottomNav = (_props: AdaptiveBottomNavProps) => {
   const location = useLocation();
+  const queryClient = useQueryClient();
   const { user } = useAuth();
   const rawRole = user?.user_metadata?.user_type || "student";
 
@@ -36,35 +39,35 @@ export const AdaptiveBottomNav = (_props: AdaptiveBottomNavProps) => {
       ? "community"
       : "student";
 
-  // Unread messages count badge
+  // Exact unread message count across all chats, updated in real time
   const unreadMessagesQuery = useQuery({
     queryKey: ["bottom-nav-unread", user?.id],
     enabled: Boolean(user),
-    refetchInterval: 15000,
-    queryFn: async () => {
-      if (!user) return 0;
-      const { data: conversations } = await supabase
-        .from("conversations")
-        .select("id")
-        .or(`participant_1.eq.${user.id},participant_2.eq.${user.id}`);
-
-      const ids = (conversations ?? []).map((c) => c.id);
-      if (!ids.length) return 0;
-
-      const { count } = await supabase
-        .from("messages")
-        .select("id", { count: "exact", head: true })
-        .in("conversation_id", ids)
-        .neq("sender_id", user.id)
-        .eq("is_read", false);
-
-      return count ?? 0;
-    },
+    queryFn: async () => (user ? fetchUnreadMessagesTotal(user.id) : 0),
   });
+
+  useEffect(() => {
+    if (!user?.id) return;
+
+    const invalidateUnread = () => {
+      queryClient.invalidateQueries({ queryKey: ["bottom-nav-unread", user.id] });
+    };
+
+    const channel = supabase
+      .channel(`nav-unread-sync-${user.id}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, invalidateUnread)
+      .on("postgres_changes", { event: "*", schema: "public", table: "conversations" }, invalidateUnread)
+      .subscribe();
+
+    window.addEventListener(UNREAD_SYNC_EVENT, invalidateUnread);
+    return () => {
+      supabase.removeChannel(channel);
+      window.removeEventListener(UNREAD_SYNC_EVENT, invalidateUnread);
+    };
+  }, [user?.id, queryClient]);
 
   const unreadCount = unreadMessagesQuery.data ?? 0;
 
-  // 5 direct destinations per persona (no generic hamburger menu in tab bar)
   let personaNavItems: NavItemConfig[] = [];
 
   if (userCategory === "trader_agent") {
@@ -144,8 +147,8 @@ export const AdaptiveBottomNav = (_props: AdaptiveBottomNavProps) => {
                 </div>
 
                 {isMessages && unreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] px-1 items-center justify-center rounded-full bg-red-500 text-[10px] font-bold text-white shadow-sm">
-                    {unreadCount > 9 ? "9+" : unreadCount}
+                  <span className="absolute -top-1 -right-1.5 flex h-4 min-w-[16px] px-1 items-center justify-center rounded-full bg-red-500 text-[10px] font-bold text-white shadow-sm ring-2 ring-background tabular-nums">
+                    {unreadCount > 99 ? "99+" : unreadCount}
                   </span>
                 )}
               </div>

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -63,7 +63,16 @@ const StoriesCarousel = ({ onCreateStory, onSelectUserForChat }: StoriesCarousel
   const [storyFile, setStoryFile] = useState<File | null>(null);
   const [storyReplyText, setStoryReplyText] = useState("");
   const [isSendingReply, setIsSendingReply] = useState(false);
+  const [viewerDragOffset, setViewerDragOffset] = useState({ x: 0, y: 0 });
+  const [isStoryPaused, setIsStoryPaused] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const viewerTouchRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    const onOpenCamera = () => fileInputRef.current?.click();
+    window.addEventListener("campushub:open-new-status", onOpenCamera);
+    return () => window.removeEventListener("campushub:open-new-status", onOpenCamera);
+  }, []);
 
   const handleMediaSelected = (file: File) => {
     setStoryFile(file);
@@ -255,15 +264,63 @@ const StoriesCarousel = ({ onCreateStory, onSelectUserForChat }: StoriesCarousel
     if (!selectedStory) return;
     const currentIndex = stories.findIndex((s) => s.id === selectedStory.id);
     if (currentIndex < 0) return;
-    const newIndex = direction === "next" 
+    if (direction === "next" && currentIndex === stories.length - 1) {
+      setStoryViewerOpen(false);
+      return;
+    }
+    const newIndex = direction === "next"
       ? Math.min(currentIndex + 1, stories.length - 1)
       : Math.max(currentIndex - 1, 0);
     setSelectedStory(stories[newIndex]);
   };
 
+  // Auto-advance text/image stories every 6s unless paused
+  useEffect(() => {
+    if (!storyViewerOpen || !selectedStory || isStoryPaused || selectedStory.content.type === "video") {
+      return;
+    }
+    const timer = setTimeout(() => {
+      navigateStory("next");
+    }, 6000);
+    return () => clearTimeout(timer);
+  });
+
+  const handleViewerTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    setIsStoryPaused(true);
+    viewerTouchRef.current = { x: touch.clientX, y: touch.clientY };
+  };
+
+  const handleViewerTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!viewerTouchRef.current) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    const dx = touch.clientX - viewerTouchRef.current.x;
+    const dy = touch.clientY - viewerTouchRef.current.y;
+    if (Math.abs(dx) > Math.abs(dy)) {
+      setViewerDragOffset({ x: Math.max(-140, Math.min(140, dx * 0.7)), y: 0 });
+    } else if (dy > 0) {
+      setViewerDragOffset({ x: 0, y: Math.min(160, dy * 0.7) });
+    }
+  };
+
+  const handleViewerTouchEnd = () => {
+    setIsStoryPaused(false);
+    viewerTouchRef.current = null;
+    if (viewerDragOffset.x < -55) {
+      navigateStory("next");
+    } else if (viewerDragOffset.x > 55) {
+      navigateStory("prev");
+    } else if (viewerDragOffset.y > 75) {
+      setStoryViewerOpen(false);
+    }
+    setViewerDragOffset({ x: 0, y: 0 });
+  };
+
   return (
     <>
-      <div className="px-4 py-3 border-b border-border/50">
+      <div className="px-3 py-2.5 border-b border-border/50" data-no-drawer-swipe="true">
         <ScrollArea className="w-full whitespace-nowrap">
           <div className="flex gap-3">
             {/* Hidden native media file picker triggered by Add Status button */}
@@ -452,11 +509,23 @@ const StoriesCarousel = ({ onCreateStory, onSelectUserForChat }: StoriesCarousel
         </DialogContent>
       </Dialog>
 
-      {/* Story Viewer - [&>button]:hidden prevents duplicate Radix close button */}
+      {/* Story Viewer (Telegram-style horizontal swipe & swipe-down dismiss) */}
       <Dialog open={storyViewerOpen} onOpenChange={setStoryViewerOpen}>
-        <DialogContent className="max-w-md p-0 overflow-hidden [&>button]:hidden">
+        <DialogContent className="w-[calc(100vw-0.75rem)] max-w-md p-0 overflow-hidden rounded-2xl border-none bg-black [&>button]:hidden">
           {selectedStory && (
-            <div className="relative bg-gradient-to-br from-primary/20 to-accent/20 aspect-[9/16] flex items-center justify-center">
+            <div
+              onTouchStart={handleViewerTouchStart}
+              onTouchMove={handleViewerTouchMove}
+              onTouchEnd={handleViewerTouchEnd}
+              onTouchCancel={handleViewerTouchEnd}
+              style={{
+                transform: `translate3d(${viewerDragOffset.x}px, ${viewerDragOffset.y}px, 0) scale(${
+                  viewerDragOffset.y > 0 ? Math.max(0.9, 1 - viewerDragOffset.y / 800) : 1
+                })`,
+                transition: viewerDragOffset.x === 0 && viewerDragOffset.y === 0 ? "transform 220ms ease-out" : "none",
+              }}
+              className="relative bg-gradient-to-br from-slate-900 via-primary/25 to-slate-950 aspect-[9/16] max-h-[88dvh] flex items-center justify-center select-none"
+            >
               {/* Progress bars */}
               <div className="absolute top-0 left-0 right-0 flex gap-1 p-2">
                 {stories.map((story, index) => {
