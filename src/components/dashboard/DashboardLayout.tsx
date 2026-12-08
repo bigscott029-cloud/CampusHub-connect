@@ -4,12 +4,12 @@ import { useQuery } from "@tanstack/react-query";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import DashboardSidebar from "@/components/dashboard/DashboardSidebar";
 import CampusAIButton from "@/components/ai/CampusAIButton";
-import { Menu, ShieldAlert, Megaphone, X, Bell } from "lucide-react";
+import { ShieldAlert, Megaphone, X, Bell } from "lucide-react";
 import AdaptiveBottomNav from "@/components/dashboard/AdaptiveBottomNav";
-import MoreHubDrawer from "@/components/dashboard/MoreHubDrawer";
 import LeftProfileDrawer from "@/components/dashboard/LeftProfileDrawer";
 import NotificationOverlay from "@/components/dashboard/NotificationOverlay";
 import AdPlacementModal from "@/components/ads/AdPlacementModal";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { useAuth } from "@/hooks/useAuth";
 import useInactivityLogout from "@/hooks/useInactivityLogout";
 import { supabase } from "@/integrations/supabase/client";
@@ -19,7 +19,6 @@ const DashboardLayout = () => {
   const location = useLocation();
   const isFeedPage = location.pathname === "/feed";
   useInactivityLogout();
-  const [moreDrawerOpen, setMoreDrawerOpen] = useState(false);
   const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [adModalOpen, setAdModalOpen] = useState(false);
@@ -29,6 +28,9 @@ const DashboardLayout = () => {
   const lastScrollY = useRef(0);
   const touchStartX = useRef<number | null>(null);
   const touchStartY = useRef<number | null>(null);
+
+  const displayName = user?.user_metadata?.display_name || user?.email?.split("@")[0] || "U";
+  const avatarUrl = user?.user_metadata?.avatar_url as string | undefined;
 
   // Unread notifications count
   const notifCountQuery = useQuery({
@@ -48,15 +50,15 @@ const DashboardLayout = () => {
 
   const unreadNotifs = notifCountQuery.data ?? 0;
 
-  // TikTok / X hide-on-scroll-down, reveal-on-scroll-up
+  // Hide-on-scroll-down, reveal-on-scroll-up (used for non-feed mobile pages)
   useEffect(() => {
     const handleScroll = () => {
       const currentScrollY = window.scrollY;
       if (currentScrollY > 70) {
         if (currentScrollY > lastScrollY.current && currentScrollY - lastScrollY.current > 12) {
-          setHeaderVisible(false); // scrolling down
+          setHeaderVisible(false);
         } else if (lastScrollY.current - currentScrollY > 12) {
-          setHeaderVisible(true); // scrolling up
+          setHeaderVisible(true);
         }
       } else {
         setHeaderVisible(true);
@@ -68,12 +70,22 @@ const DashboardLayout = () => {
     return () => window.removeEventListener("scroll", handleScroll);
   }, []);
 
-  // X-Style Left Edge Swipe Detection (guarded against diagonal vertical scrolling)
+  // X-Style Swipe-Right to Open Profile Drawer (starts past Safari's 20px edge-back zone)
   useEffect(() => {
     const handleTouchStart = (e: TouchEvent) => {
-      if (e.touches[0].clientX < 24) {
-        touchStartX.current = e.touches[0].clientX;
-        touchStartY.current = e.touches[0].clientY;
+      const touch = e.touches[0];
+      if (!touch) return;
+
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("input, textarea, video, .no-scrollbar, [data-no-drawer-swipe]")) {
+        touchStartX.current = null;
+        touchStartY.current = null;
+        return;
+      }
+
+      if (touch.clientX >= 18 && touch.clientX <= window.innerWidth * 0.5) {
+        touchStartX.current = touch.clientX;
+        touchStartY.current = touch.clientY;
       } else {
         touchStartX.current = null;
         touchStartY.current = null;
@@ -84,11 +96,11 @@ const DashboardLayout = () => {
       if (touchStartX.current !== null && touchStartY.current !== null) {
         const deltaX = e.touches[0].clientX - touchStartX.current;
         const deltaY = Math.abs(e.touches[0].clientY - touchStartY.current);
-        if (deltaX > 55 && deltaY < 28) {
+        if (deltaX > 60 && deltaY < 28) {
           setLeftDrawerOpen(true);
           touchStartX.current = null;
           touchStartY.current = null;
-        } else if (deltaY > 30) {
+        } else if (deltaY > 30 || deltaX < -20) {
           touchStartX.current = null;
           touchStartY.current = null;
         }
@@ -105,24 +117,34 @@ const DashboardLayout = () => {
 
   return (
     <SidebarProvider>
-      <div className="min-h-screen flex w-full max-w-full bg-background overflow-x-clip">
+      <div className="min-h-screen flex w-full max-w-full bg-background overflow-x-clip pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+        {/* iOS Status Bar / Notch Safe-Area Backdrop */}
+        <div className="md:hidden fixed top-0 left-0 right-0 h-[env(safe-area-inset-top)] bg-background/85 backdrop-blur-xl z-50 pointer-events-none" />
+
         <DashboardSidebar />
-        <main className="flex-1 flex flex-col min-w-0 w-full max-w-full overflow-x-clip">
-          {/* Mobile Top Header (X-Style: scrolls away naturally on Feed so For You/Following pins cleanly at top-0) */}
+        <main className="flex-1 flex flex-col min-w-0 w-full max-w-full overflow-x-clip pt-[env(safe-area-inset-top)] md:pt-0">
+          {/* Mobile Top Header (X-Style: Profile Avatar Left, Logo Center, Bell Right) */}
           <header
             className={`md:hidden h-14 border-b border-border/50 flex items-center justify-between px-3.5 bg-background/90 backdrop-blur-xl z-40 transition-transform duration-300 ${
-              isFeedPage ? "relative" : `sticky top-0 ${headerVisible ? "translate-y-0" : "-translate-y-full"}`
+              isFeedPage
+                ? "relative"
+                : `sticky top-[env(safe-area-inset-top)] ${headerVisible ? "translate-y-0" : "-translate-y-full"}`
             }`}
           >
-            {/* Left: Place Ad & Profile Drawer Trigger */}
-            <div className="flex items-center gap-1.5 z-10">
+            {/* Left: X-style Profile Avatar Trigger + Place Ad */}
+            <div className="flex items-center gap-2 z-10">
               <button
                 type="button"
                 onClick={() => setLeftDrawerOpen(true)}
-                className="p-1.5 -ml-1 text-muted-foreground hover:text-foreground rounded-lg active:scale-95 transition-all"
-                title="Profile Menu"
+                className="rounded-full active:scale-95 transition-transform focus:outline-none focus:ring-2 focus:ring-primary/50"
+                aria-label="Open profile menu"
               >
-                <Menu className="w-5 h-5" />
+                <Avatar className="h-8 w-8 border border-border/70">
+                  {avatarUrl && <AvatarImage src={avatarUrl} alt={displayName} />}
+                  <AvatarFallback className="bg-primary/15 text-primary text-xs font-bold">
+                    {displayName.charAt(0).toUpperCase()}
+                  </AvatarFallback>
+                </Avatar>
               </button>
               <button
                 type="button"
@@ -186,9 +208,9 @@ const DashboardLayout = () => {
             </div>
           )}
 
-          {/* Main Page Area with pb-24 on mobile for safe-area & bottom dock */}
+          {/* Main Page Area with bottom safe-area clearance */}
           <div
-            className={`flex-1 w-full max-w-full min-w-0 overflow-x-clip pb-24 md:pb-8 ${
+            className={`flex-1 w-full max-w-full min-w-0 overflow-x-clip pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-8 ${
               isFeedPage ? "px-0 sm:px-4 md:px-6 md:py-4" : "px-3 sm:px-4 md:p-6 lg:p-8"
             }`}
           >
@@ -197,15 +219,15 @@ const DashboardLayout = () => {
 
           <CampusAIButton />
 
-          {/* Adaptive Mobile 5-Item Bottom Navigation */}
-          <AdaptiveBottomNav onOpenMore={() => setMoreDrawerOpen(true)} />
+          {/* Adaptive Mobile 5-Item Bottom Navigation (Zero Hamburger Menu) */}
+          <AdaptiveBottomNav />
 
-          {/* X-Style Left Swipe Drawer */}
+          {/* X-Style Left Swipe Drawer (Compresses all Profile + Hub Utilities) */}
           <LeftProfileDrawer
             open={leftDrawerOpen}
             onOpenChange={setLeftDrawerOpen}
+            onOpenAdModal={() => setAdModalOpen(true)}
             onOpenAI={() => {
-              // Trigger AI Assistant modal
               const btn = document.querySelector('button[title*="AI"]') as HTMLButtonElement | null;
               btn?.click();
             }}
@@ -215,13 +237,6 @@ const DashboardLayout = () => {
           <NotificationOverlay
             open={notificationsOpen}
             onOpenChange={setNotificationsOpen}
-          />
-
-          {/* Animated More Hub Spring Action Drawer */}
-          <MoreHubDrawer
-            open={moreDrawerOpen}
-            onOpenChange={setMoreDrawerOpen}
-            onOpenAdModal={() => setAdModalOpen(true)}
           />
 
           {/* Ad Placement & Sponsorship Modal */}

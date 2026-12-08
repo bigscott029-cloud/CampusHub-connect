@@ -272,8 +272,16 @@ const Feed = () => {
     };
   }, [user?.id]);
 
-  // Handle ?quote=<postId> or ?post=<postId> deep links
+  // Handle ?quote=<postId>, ?post=<postId>, or ?tab=<tabName> deep links
   useEffect(() => {
+    const tabParam = searchParams.get("tab") as FeedTab | null;
+    if (tabParam && ["foryou", "following", "trending", "reels", "bookmarks"].includes(tabParam)) {
+      setActiveTab(tabParam);
+      searchParams.delete("tab");
+      setSearchParams(searchParams, { replace: true });
+      return;
+    }
+
     const quoteId = searchParams.get("quote");
     const postId = searchParams.get("post");
     if (quoteId && postsQuery.data?.length) {
@@ -696,8 +704,8 @@ const Feed = () => {
         onTouchCancel={handleFeedTouchEnd}
         className="w-full max-w-[600px] min-w-0 md:border-x border-border/60 min-h-screen bg-background"
       >
-        {/* Sticky Blurred X Feed Header */}
-        <div className="sticky top-0 z-30 border-b border-border/60 bg-background/85 backdrop-blur-xl">
+        {/* Sticky Blurred X Feed Header (respects iOS top safe area) */}
+        <div className="sticky top-[env(safe-area-inset-top)] md:top-0 z-30 border-b border-border/60 bg-background/85 backdrop-blur-xl">
           {/* Primary X 2-Tab Bar: For You | Following + Mobile Search Trigger */}
           <div className="flex items-center">
             <button
@@ -1010,7 +1018,7 @@ const Feed = () => {
           setQuotedPost(null);
           setComposeModalOpen(true);
         }}
-        className="sm:hidden fixed bottom-[86px] right-4 z-30 h-14 w-14 rounded-full bg-primary text-primary-foreground shadow-xl hover:bg-primary/90 active:scale-95 transition-transform"
+        className="sm:hidden fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] right-4 z-30 h-14 w-14 rounded-full bg-primary text-primary-foreground shadow-xl hover:bg-primary/90 active:scale-95 transition-transform"
         size="icon"
         aria-label="New post"
       >

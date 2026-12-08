@@ -4,27 +4,27 @@ import {
   MessageCircle,
   ShoppingBag,
   BookOpen,
-  Menu,
   LayoutDashboard,
   PlusCircle,
   Compass,
+  Search,
+  Bell,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 
 interface AdaptiveBottomNavProps {
-  onOpenMore: () => void;
+  onOpenMore?: () => void;
 }
 
 interface NavItemConfig {
   title: string;
   url: string;
   icon: typeof Home;
-  isAction?: boolean;
 }
 
-export const AdaptiveBottomNav = ({ onOpenMore }: AdaptiveBottomNavProps) => {
+export const AdaptiveBottomNav = (_props: AdaptiveBottomNavProps) => {
   const location = useLocation();
   const { user } = useAuth();
   const rawRole = user?.user_metadata?.user_type || "student";
@@ -64,7 +64,7 @@ export const AdaptiveBottomNav = ({ onOpenMore }: AdaptiveBottomNavProps) => {
 
   const unreadCount = unreadMessagesQuery.data ?? 0;
 
-  // 4 dynamic items per persona + 5th item is always "More ☰"
+  // 5 direct destinations per persona (no generic hamburger menu in tab bar)
   let personaNavItems: NavItemConfig[] = [];
 
   if (userCategory === "trader_agent") {
@@ -73,6 +73,7 @@ export const AdaptiveBottomNav = ({ onOpenMore }: AdaptiveBottomNavProps) => {
       { title: "Post Good", url: "/hostel/create", icon: PlusCircle },
       { title: "Inquiries", url: "/messages", icon: MessageCircle },
       { title: "Market", url: "/marketplace", icon: ShoppingBag },
+      { title: "Alerts", url: "/notifications", icon: Bell },
     ];
   } else if (userCategory === "community") {
     personaNavItems = [
@@ -80,11 +81,12 @@ export const AdaptiveBottomNav = ({ onOpenMore }: AdaptiveBottomNavProps) => {
       { title: "Explore", url: "/explore", icon: Compass },
       { title: "Market", url: "/marketplace", icon: ShoppingBag },
       { title: "Chats", url: "/messages", icon: MessageCircle },
+      { title: "Alerts", url: "/notifications", icon: Bell },
     ];
   } else {
-    // Default Student Hub
     personaNavItems = [
       { title: "Home", url: "/feed", icon: Home },
+      { title: "Explore", url: "/explore", icon: Search },
       { title: "Chats", url: "/messages", icon: MessageCircle },
       { title: "Market", url: "/marketplace", icon: ShoppingBag },
       { title: "Academic", url: "/academic", icon: BookOpen },
@@ -114,8 +116,8 @@ export const AdaptiveBottomNav = ({ onOpenMore }: AdaptiveBottomNavProps) => {
   };
 
   return (
-    <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-background/90 backdrop-blur-xl border-t border-border/70 pb-[max(0.35rem,env(safe-area-inset-bottom))] shadow-[0_-4px_20px_rgba(0,0,0,0.08)]">
-      <div className="grid grid-cols-5 items-center h-16 max-w-lg mx-auto px-1">
+    <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-background/90 backdrop-blur-xl border-t border-border/70 pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-4px_20px_rgba(0,0,0,0.08)]">
+      <div className="grid grid-cols-5 items-center min-h-14 pt-1 max-w-lg mx-auto px-1">
         {personaNavItems.map((item) => {
           const active = isCurrentActive(item.url);
           const Icon = item.icon;
@@ -153,25 +155,11 @@ export const AdaptiveBottomNav = ({ onOpenMore }: AdaptiveBottomNavProps) => {
               </span>
 
               {active && (
-                <span className="absolute bottom-1 w-1 h-1 rounded-full bg-primary" />
+                <span className="absolute bottom-0.5 w-1 h-1 rounded-full bg-primary" />
               )}
             </NavLink>
           );
         })}
-
-        {/* 5th slot: The "More Hub" Hamburger Drawer Button */}
-        <button
-          type="button"
-          onClick={onOpenMore}
-          className="relative flex flex-col items-center justify-center h-full w-full py-1 text-center text-muted-foreground hover:text-foreground transition-all"
-        >
-          <div className="p-1 rounded-xl">
-            <Menu className="w-5 h-5" />
-          </div>
-          <span className="text-[10px] tracking-tight mt-0.5 truncate max-w-[56px]">
-            More
-          </span>
-        </button>
       </div>
     </nav>
   );

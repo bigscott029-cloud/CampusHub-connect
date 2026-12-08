@@ -160,7 +160,7 @@ const CampusAIButton = () => {
       )}
       <Button
         title="Campus AI Assistant"
-        className="fixed bottom-[86px] left-4 md:left-auto md:bottom-5 md:right-5 z-30 h-11 w-11 md:h-14 md:w-14 rounded-full shadow-xl hover:scale-105 transition-transform"
+        className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-4 md:left-auto md:bottom-5 md:right-5 z-30 h-11 w-11 md:h-14 md:w-14 rounded-full shadow-xl hover:scale-105 transition-transform"
         size="icon"
         variant="hero"
         onClick={() => setOpen((current) => !current)}
