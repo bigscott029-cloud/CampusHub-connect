@@ -4,23 +4,28 @@ import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
+  ArrowUp,
   BadgeCheck,
   Ban,
   BellOff,
   Camera,
   Check,
   CheckCheck,
+  Contact,
   ExternalLink,
   Flag,
+  Lock,
   MessageCircle,
   MessageSquarePlus,
   MoreVertical,
+  Phone,
   Pin,
   Radio,
   RefreshCw,
   Search,
   ShieldCheck,
   Trash2,
+  UserCheck,
   UserPlus,
   Users,
 } from "lucide-react";
@@ -68,6 +73,16 @@ import {
   markManualUnread,
   UNREAD_SYNC_EVENT,
 } from "@/lib/chatReadState";
+import {
+  getSavedContactFriends,
+  hasContactPermission,
+  isDeviceContactPickerSupported,
+  lookupByExactUsername,
+  matchPhoneNumbersOnPlatform,
+  pickDeviceContactPhones,
+  saveContactFriends,
+  setContactPermission,
+} from "@/lib/contactDiscovery";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -102,19 +117,37 @@ const Messages = () => {
   const [chatStyle, setChatStyle] = useState<"telegram" | "whatsapp" | "snapchat">("telegram");
   const [newChatDialogOpen, setNewChatDialogOpen] = useState(false);
   const [userSearchTerm, setUserSearchTerm] = useState("");
+  const [submittedUsername, setSubmittedUsername] = useState("");
+  const [manualPhoneInput, setManualPhoneInput] = useState("");
+  const [showPhoneFallback, setShowPhoneFallback] = useState(false);
+  const [isSyncingContacts, setIsSyncingContacts] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
-  const [chatFilter, setChatFilter] = useState<"all" | "unread" | "groups" | "archived">("all");
+  const [chatFilter, setChatFilter] = useState<"all" | "unread" | "groups">("all");
   const [officialChannelOpen, setOfficialChannelOpen] = useState(false);
 
-  // Pull-to-refresh state on Chats page
+  // Feed-like collapsing top section on scroll + Telegram hard-pull Archived drawer
+  const [headerShrunk, setHeaderShrunk] = useState(false);
+  const [archivedPanelOpen, setArchivedPanelOpen] = useState(false);
   const [pullDistance, setPullDistance] = useState(0);
   const [isPulling, setIsPulling] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+
   const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const lastScrollTopRef = useRef(0);
   const pullStartRef = useRef<{ x: number; y: number } | null>(null);
+  const pullDistanceRef = useRef(0);
+  const archivedSwipeStartRef = useRef<{ x: number; y: number } | null>(null);
   const isRefreshingRef = useRef(false);
 
-  // Per-user local WhatsApp preferences (pinned, muted, archived, blocked, friends)
+  // Privacy-first contact-matched friends
+  const [contactsGranted, setContactsGranted] = useState<boolean>(() =>
+    user?.id ? hasContactPermission(user.id) : false,
+  );
+  const [contactFriends, setContactFriends] = useState<PeopleSearchResult[]>(() =>
+    user?.id ? getSavedContactFriends(user.id) : [],
+  );
+
+  // Per-user local WhatsApp preferences
   const [blockedUsers, setBlockedUsers] = useState<string[]>(() =>
     loadIdSet(`campushub_blocked_users:${user?.id}`),
   );
@@ -131,11 +164,18 @@ const Messages = () => {
     loadIdSet(`campushub_archived_chats:${user?.id}`),
   );
 
+  useEffect(() => {
+    if (!user?.id) return;
+    setContactsGranted(hasContactPermission(user.id));
+    setContactFriends(getSavedContactFriends(user.id));
+  }, [user?.id]);
+
   const triggerChatsRefresh = useCallback(async () => {
     if (isRefreshingRef.current) return;
     isRefreshingRef.current = true;
     setIsRefreshing(true);
     setPullDistance(0);
+    pullDistanceRef.current = 0;
     setIsPulling(false);
 
     try {
@@ -151,47 +191,107 @@ const Messages = () => {
     }
   }, [queryClient, user?.id]);
 
-  // People directory / lookup
-  const peopleSearchQuery = useQuery({
-    queryKey: ["people-search", user?.id, userSearchTerm, searchQuery],
-    enabled: Boolean(user) && (newChatDialogOpen || activeTab === "directory" || searchQuery.trim().length > 1),
+  // Privacy-strict exact @username lookup (ONLY runs when user presses Enter / clicks Search)
+  const exactUsernameQuery = useQuery({
+    queryKey: ["exact-username-lookup", user?.id, submittedUsername],
+    enabled: Boolean(user?.id && submittedUsername.trim().length > 0),
     queryFn: async (): Promise<PeopleSearchResult[]> => {
-      const term = (userSearchTerm.trim() || searchQuery.trim()).replace(/^@/, "");
-      if (!term) {
-        const { data, error } = await (supabase as any)
-          .from("profiles")
-          .select("user_id, display_name, username, avatar_url, user_type")
-          .neq("user_id", user?.id)
-          .limit(20);
-        if (error) throw error;
-        return (data ?? []).map((p: any) => ({
-          ...p,
-          friendship_status: null,
-          friendship_id: null,
-        }));
-      }
-
-      const { data, error } = await (supabase as any).rpc("search_people", {
-        search_term: term,
-      });
-
-      if (error) {
-        const { data: fallbackData } = await (supabase as any)
-          .from("profiles")
-          .select("user_id, display_name, username, avatar_url, user_type")
-          .neq("user_id", user?.id)
-          .or(`display_name.ilike.%${term}%,username.ilike.%${term}%`)
-          .limit(20);
-        return (fallbackData ?? []).map((p: any) => ({
-          ...p,
-          friendship_status: null,
-          friendship_id: null,
-        }));
-      }
-
-      return data ?? [];
+      if (!user?.id || !submittedUsername.trim()) return [];
+      return lookupByExactUsername(user.id, submittedUsername);
     },
   });
+
+  // Trigger contact permission + device phone matching
+  const handleSyncDeviceContacts = async () => {
+    if (!user?.id) return;
+    if (!isDeviceContactPickerSupported()) {
+      setShowPhoneFallback(true);
+      toast.info("Enter or paste friend phone numbers to match contacts on this browser.");
+      return;
+    }
+
+    setIsSyncingContacts(true);
+    try {
+      const phones = await pickDeviceContactPhones();
+      setContactPermission(user.id, true);
+      setContactsGranted(true);
+      if (phones.length === 0) {
+        toast.info("No contacts with phone numbers selected.");
+        return;
+      }
+      const matched = await matchPhoneNumbersOnPlatform(user.id, phones);
+      const mergedMap = new Map<string, PeopleSearchResult>();
+      for (const prev of contactFriends) mergedMap.set(prev.user_id, prev);
+      for (const m of matched) mergedMap.set(m.user_id, m);
+      const merged = Array.from(mergedMap.values());
+      setContactFriends(merged);
+      saveContactFriends(user.id, merged);
+      toast.success(
+        matched.length > 0
+          ? `Found ${matched.length} friend${matched.length > 1 ? "s" : ""} on CampusHub!`
+          : "No selected contacts are registered yet.",
+      );
+    } catch (err) {
+      if ((err as Error)?.name !== "AbortError") {
+        setShowPhoneFallback(true);
+        toast.info("Could not access device contacts directly. Enter a phone number below.");
+      }
+    } finally {
+      setIsSyncingContacts(false);
+    }
+  };
+
+  const handleMatchManualPhones = async () => {
+    if (!user?.id || !manualPhoneInput.trim()) return;
+    const rawList = manualPhoneInput
+      .split(/[\s,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!rawList.length) return;
+
+    setIsSyncingContacts(true);
+    try {
+      setContactPermission(user.id, true);
+      setContactsGranted(true);
+      const matched = await matchPhoneNumbersOnPlatform(user.id, rawList);
+      const mergedMap = new Map<string, PeopleSearchResult>();
+      for (const prev of contactFriends) mergedMap.set(prev.user_id, prev);
+      for (const m of matched) mergedMap.set(m.user_id, m);
+      const merged = Array.from(mergedMap.values());
+      setContactFriends(merged);
+      saveContactFriends(user.id, merged);
+      setManualPhoneInput("");
+      toast.success(
+        matched.length > 0
+          ? `Matched ${matched.length} friend${matched.length > 1 ? "s" : ""} from phone numbers!`
+          : "No registered user found with that phone number.",
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not match phone numbers.");
+    } finally {
+      setIsSyncingContacts(false);
+    }
+  };
+
+  const handleExactUsernameSubmit = (raw: string) => {
+    const clean = raw.trim().replace(/^@/, "");
+    if (!clean) {
+      setSubmittedUsername("");
+      return;
+    }
+    setSubmittedUsername(clean);
+  };
+
+  // Recommended friends filtered live ONLY from matched device contacts (zero stranger DB leak)
+  const filteredContactFriends = useMemo(() => {
+    const q = (userSearchTerm || searchQuery).trim().replace(/^@/, "").toLowerCase();
+    if (!q) return contactFriends;
+    return contactFriends.filter(
+      (f) =>
+        f.display_name.toLowerCase().includes(q) ||
+        (f.username || "").toLowerCase().includes(q),
+    );
+  }, [contactFriends, userSearchTerm, searchQuery]);
 
   const conversationsQuery = useQuery({
     queryKey: ["conversations", user?.id],
@@ -326,7 +426,8 @@ const Messages = () => {
     const msgs = messagesQuery.data ?? [];
     const incomingMsgs = msgs.filter((m) => m.sender_id !== user.id);
     const latestIncoming = incomingMsgs[incomingMsgs.length - 1]?.created_at;
-    const hasUnreadIncoming = incomingMsgs.some((m) => !m.is_read) ||
+    const hasUnreadIncoming =
+      incomingMsgs.some((m) => !m.is_read) ||
       (conversationsQuery.data?.find((c) => c.id === selectedChat)?.unread ?? 0) > 0;
 
     if (hasUnreadIncoming || msgs.length >= 0) {
@@ -335,7 +436,7 @@ const Messages = () => {
         queryClient.invalidateQueries({ queryKey: ["conversations", user.id] });
       });
     }
-  }, [selectedChat, user?.id, messagesQuery.data, queryClient]);
+  }, [selectedChat, user?.id, messagesQuery.data, conversationsQuery.data, queryClient]);
 
   const startConversationMutation = useMutation({
     mutationFn: async ({ target, prefill }: { target: string; prefill?: string | null }) => {
@@ -343,15 +444,14 @@ const Messages = () => {
 
       let targetUserId = target;
       if (!uuidPattern.test(target)) {
-        const { data: profile } = await (supabase as any)
-          .from("profiles")
-          .select("user_id")
-          .ilike("display_name", target)
-          .maybeSingle();
-        targetUserId = profile?.user_id;
+        const clean = target.trim().replace(/^@/, "");
+        const exact = await lookupByExactUsername(user.id, clean);
+        targetUserId = exact[0]?.user_id || "";
       }
 
-      if (!targetUserId || targetUserId === user.id) throw new Error("Could not find that campus member.");
+      if (!targetUserId || targetUserId === user.id) {
+        throw new Error("Could not find that exact username.");
+      }
 
       const existing = (conversationsQuery.data ?? []).find((c) => c.otherUserId === targetUserId);
       if (existing) {
@@ -382,12 +482,17 @@ const Messages = () => {
     if (to && user && !startConversationMutation.isPending) {
       startConversationMutation.mutate({ target: to, prefill: message });
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, user]);
 
   const conversations = useMemo(() => conversationsQuery.data ?? [], [conversationsQuery.data]);
   const selectedConversation = conversations.find((c) => c.id === selectedChat) ?? null;
-  const isOtherUserBlocked = Boolean(selectedConversation && blockedUsers.includes(selectedConversation.otherUserId));
-  const isOtherUserFriend = Boolean(selectedConversation && followingUsers.includes(selectedConversation.otherUserId));
+  const isOtherUserBlocked = Boolean(
+    selectedConversation && blockedUsers.includes(selectedConversation.otherUserId),
+  );
+  const isOtherUserFriend = Boolean(
+    selectedConversation && followingUsers.includes(selectedConversation.otherUserId),
+  );
 
   const sendMessageMutation = useMutation({
     mutationFn: async (opts?: {
@@ -408,9 +513,7 @@ const Messages = () => {
         replyTo: opts?.replyTo
           ? {
               authorName:
-                opts.replyTo.sender_id === user.id
-                  ? "You"
-                  : selectedConversation?.name || "Member",
+                opts.replyTo.sender_id === user.id ? "You" : selectedConversation?.name || "Member",
               snippet: formatMessagePreview(opts.replyTo.content),
             }
           : null,
@@ -428,13 +531,18 @@ const Messages = () => {
           : opts?.mediaKind
           ? `media:${opts.mediaKind}`
           : null,
-        expires_at: disappearingEnabled ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() : null,
+        expires_at: disappearingEnabled
+          ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+          : null,
         view_once: viewOnce,
       });
 
       if (error) throw error;
 
-      await supabase.from("conversations").update({ last_message_at: new Date().toISOString() }).eq("id", selectedChat);
+      await supabase
+        .from("conversations")
+        .update({ last_message_at: new Date().toISOString() })
+        .eq("id", selectedChat);
     },
     onSuccess: () => {
       setNewMessage("");
@@ -556,23 +664,22 @@ const Messages = () => {
     [conversations],
   );
 
-  const archivedCount = useMemo(
-    () => conversations.filter((c) => archivedChats.includes(c.id)).length,
+  const archivedConversations = useMemo(
+    () => conversations.filter((c) => archivedChats.includes(c.id)),
     [conversations, archivedChats],
   );
 
   const filteredConversations = useMemo(() => {
     const list = conversations.filter((conversation) => {
+      if (archivedChats.includes(conversation.id)) return false;
+
       const q = searchQuery.toLowerCase();
       const matchesSearch =
+        !q ||
         conversation.name.toLowerCase().includes(q) ||
         conversation.handle.toLowerCase().includes(q) ||
         conversation.lastMessage.toLowerCase().includes(q);
       if (!matchesSearch) return false;
-
-      const isArchived = archivedChats.includes(conversation.id);
-      if (chatFilter === "archived") return isArchived;
-      if (isArchived) return false;
 
       if (chatFilter === "unread") return (conversation.unread || 0) > 0;
       if (chatFilter === "groups") {
@@ -581,7 +688,6 @@ const Messages = () => {
       return true;
     });
 
-    // Pin WhatsApp-pinned chats to the top
     return [...list].sort((a, b) => {
       const aPinned = pinnedChats.includes(a.id) ? 1 : 0;
       const bPinned = pinnedChats.includes(b.id) ? 1 : 0;
@@ -589,24 +695,42 @@ const Messages = () => {
     });
   }, [conversations, searchQuery, chatFilter, archivedChats, pinnedChats]);
 
-  // WhatsApp Chats List Pull-to-Refresh handlers
-  const PULL_THRESHOLD = 58;
+  // Feed-like shrink header on scroll down, expand on scroll up
+  const handleListScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const st = e.currentTarget.scrollTop;
+    const prev = lastScrollTopRef.current;
+
+    if (st > 36 && st > prev + 4) {
+      setHeaderShrunk(true);
+    } else if (st <= 14 || prev - st > 18) {
+      setHeaderShrunk(false);
+    }
+    lastScrollTopRef.current = st;
+  };
+
+  // Telegram Pull-to-Refresh (56..104px) & Hard-Pull-Down for Archived Chats (>= 105px)
+  const REFRESH_THRESHOLD = 56;
+  const ARCHIVE_HARD_THRESHOLD = 105;
 
   const handleListTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     const scroller = listScrollRef.current;
-    if (isRefreshingRef.current || (scroller && scroller.scrollTop > 4)) {
+    if (isRefreshingRef.current || archivedPanelOpen || (scroller && scroller.scrollTop > 4)) {
       pullStartRef.current = null;
       return;
     }
     const touch = e.touches[0];
-    if (touch) pullStartRef.current = { x: touch.clientX, y: touch.clientY };
+    if (touch) {
+      pullStartRef.current = { x: touch.clientX, y: touch.clientY };
+      pullDistanceRef.current = 0;
+    }
   };
 
   const handleListTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (!pullStartRef.current || isRefreshingRef.current) return;
+    if (!pullStartRef.current || isRefreshingRef.current || archivedPanelOpen) return;
     const scroller = listScrollRef.current;
     if (scroller && scroller.scrollTop > 4) {
       pullStartRef.current = null;
+      pullDistanceRef.current = 0;
       setPullDistance(0);
       setIsPulling(false);
       return;
@@ -615,16 +739,22 @@ const Messages = () => {
     if (!touch) return;
     const dy = touch.clientY - pullStartRef.current.y;
     const dx = Math.abs(touch.clientX - pullStartRef.current.x);
+
     if (dx > dy && dy < 20) {
       pullStartRef.current = null;
+      pullDistanceRef.current = 0;
       setPullDistance(0);
       setIsPulling(false);
       return;
     }
+
     if (dy > 8) {
+      const dist = Math.min(148, (dy - 8) * 0.52);
+      pullDistanceRef.current = dist;
       setIsPulling(true);
-      setPullDistance(Math.min(92, (dy - 8) * 0.48));
+      setPullDistance(dist);
     } else {
+      pullDistanceRef.current = 0;
       setIsPulling(false);
       setPullDistance(0);
     }
@@ -633,13 +763,386 @@ const Messages = () => {
   const handleListTouchEnd = () => {
     pullStartRef.current = null;
     if (isRefreshingRef.current) return;
-    if (pullDistance >= PULL_THRESHOLD) {
+    const finalDist = pullDistanceRef.current;
+    pullDistanceRef.current = 0;
+
+    if (finalDist >= ARCHIVE_HARD_THRESHOLD) {
+      setIsPulling(false);
+      setPullDistance(0);
+      setArchivedPanelOpen(true);
+    } else if (finalDist >= REFRESH_THRESHOLD) {
       void triggerChatsRefresh();
     } else {
       setIsPulling(false);
       setPullDistance(0);
     }
   };
+
+  // Swipe-Up inside Archived Chats panel to close everything back in (Telegram UX)
+  const handleArchivedTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    const t = e.touches[0];
+    if (t) archivedSwipeStartRef.current = { x: t.clientX, y: t.clientY };
+  };
+
+  const handleArchivedTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!archivedSwipeStartRef.current) return;
+    const t = e.touches[0];
+    if (!t) return;
+    const dy = t.clientY - archivedSwipeStartRef.current.y;
+    const dx = Math.abs(t.clientX - archivedSwipeStartRef.current.x);
+    if (dy < -46 && dy < -dx) {
+      archivedSwipeStartRef.current = null;
+      setArchivedPanelOpen(false);
+    }
+  };
+
+  const renderChatRow = (conversation: ConversationView, inArchived = false) => {
+    const isPinned = pinnedChats.includes(conversation.id);
+    const isMuted = mutedChats.includes(conversation.id);
+    const isArchived = archivedChats.includes(conversation.id);
+    const isSelected = selectedChat === conversation.id;
+
+    return (
+      <div
+        key={conversation.id}
+        className={`group flex items-center gap-3 px-3.5 py-3 border-b border-border/40 transition-colors cursor-pointer ${
+          isSelected ? "bg-primary/10" : "hover:bg-muted/45"
+        }`}
+        onClick={() => {
+          if (inArchived) setArchivedPanelOpen(false);
+          setSelectedChat(conversation.id);
+        }}
+      >
+        <div className="relative shrink-0">
+          <Avatar className="h-12 w-12 border border-border/60">
+            {conversation.avatarUrl && <AvatarImage src={conversation.avatarUrl} alt={conversation.name} />}
+            <AvatarFallback className="bg-primary/15 text-primary font-bold">
+              {conversation.name.charAt(0)}
+            </AvatarFallback>
+          </Avatar>
+          <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 rounded-full border-2 border-background" />
+        </div>
+
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <p className="truncate text-[15px] font-semibold text-foreground">{conversation.name}</p>
+            <span
+              className={`text-[11px] shrink-0 ${
+                conversation.unread > 0
+                  ? "text-emerald-600 dark:text-emerald-400 font-semibold"
+                  : "text-muted-foreground"
+              }`}
+            >
+              {conversation.time}
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 mt-0.5">
+            <div className="flex items-center gap-1 min-w-0 flex-1">
+              {conversation.lastMessageIsMine &&
+                (conversation.lastMessageIsRead ? (
+                  <CheckCheck className="h-3.5 w-3.5 text-sky-500 shrink-0" />
+                ) : (
+                  <Check className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                ))}
+              <p className="truncate text-xs text-muted-foreground">
+                {blockedUsers.includes(conversation.otherUserId) ? (
+                  <span className="text-destructive font-medium">[Blocked]</span>
+                ) : (
+                  conversation.lastMessage
+                )}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+              {isPinned && <Pin className="h-3.5 w-3.5 text-muted-foreground" />}
+              {isMuted && <BellOff className="h-3.5 w-3.5 text-muted-foreground" />}
+              {conversation.unread > 0 && (
+                <span className="inline-flex items-center justify-center h-5 min-w-[20px] px-1.5 rounded-full bg-emerald-600 text-white font-bold text-[11px] tabular-nums">
+                  {conversation.unread}
+                </span>
+              )}
+
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    className="h-7 w-7 flex items-center justify-center rounded-full text-muted-foreground hover:bg-muted opacity-75 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                    aria-label="Chat actions"
+                  >
+                    <MoreVertical className="h-4 w-4" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-48">
+                  <DropdownMenuItem
+                    onClick={() =>
+                      toggleChatFlag(
+                        conversation.id,
+                        pinnedChats,
+                        setPinnedChats,
+                        `campushub_pinned_chats:${user?.id}`,
+                        "Chat pinned to top",
+                        "Chat unpinned",
+                      )
+                    }
+                  >
+                    <Pin className="mr-2 h-4 w-4" />
+                    {isPinned ? "Unpin chat" : "Pin chat"}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() =>
+                      toggleChatFlag(
+                        conversation.id,
+                        mutedChats,
+                        setMutedChats,
+                        `campushub_muted_chats:${user?.id}`,
+                        "Notifications muted",
+                        "Notifications unmuted",
+                      )
+                    }
+                  >
+                    <BellOff className="mr-2 h-4 w-4" />
+                    {isMuted ? "Unmute" : "Mute notifications"}
+                  </DropdownMenuItem>
+                  {conversation.unread > 0 ? (
+                    <DropdownMenuItem
+                      onClick={() => {
+                        if (user?.id) {
+                          void markConversationAsRead(
+                            user.id,
+                            conversation.id,
+                            conversation.lastMessageAt,
+                          ).then(() => {
+                            queryClient.invalidateQueries({ queryKey: ["conversations", user.id] });
+                            queryClient.invalidateQueries({ queryKey: ["bottom-nav-unread", user.id] });
+                          });
+                        }
+                      }}
+                    >
+                      <CheckCheck className="mr-2 h-4 w-4 text-sky-500" />
+                      Mark as read
+                    </DropdownMenuItem>
+                  ) : (
+                    <DropdownMenuItem
+                      onClick={() => {
+                        if (user?.id) markManualUnread(user.id, conversation.id);
+                      }}
+                    >
+                      <MessageCircle className="mr-2 h-4 w-4 text-emerald-500" />
+                      Mark as unread
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem
+                    onClick={() =>
+                      toggleChatFlag(
+                        conversation.id,
+                        archivedChats,
+                        setArchivedChats,
+                        `campushub_archived_chats:${user?.id}`,
+                        "Chat archived",
+                        "Chat unarchived",
+                      )
+                    }
+                  >
+                    <Archive className="mr-2 h-4 w-4" />
+                    {isArchived ? "Unarchive" : "Archive chat"}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    className="text-destructive focus:text-destructive"
+                    onClick={async () => {
+                      await supabase.from("conversations").delete().eq("id", conversation.id);
+                      if (selectedChat === conversation.id) setSelectedChat(null);
+                      queryClient.invalidateQueries({ queryKey: ["conversations", user?.id] });
+                      queryClient.invalidateQueries({ queryKey: ["bottom-nav-unread", user?.id] });
+                      toast.success("Chat deleted");
+                    }}
+                  >
+                    <Trash2 className="mr-2 h-4 w-4" />
+                    Delete chat
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  // Reusable privacy-first friend discovery panel (contacts + exact @username lookup)
+  const renderFriendDiscoveryBody = (inputVal: string, onChangeInput: (v: string) => void) => (
+    <div className="space-y-3">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          handleExactUsernameSubmit(inputVal);
+        }}
+        className="flex items-center gap-2"
+      >
+        <div className="relative flex-1">
+          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            placeholder="Filter friends or enter exact @username + Enter..."
+            value={inputVal}
+            onChange={(e) => {
+              onChangeInput(e.target.value);
+              if (!e.target.value.trim()) setSubmittedUsername("");
+            }}
+            className="pl-9 h-10 rounded-full text-base md:text-sm"
+          />
+        </div>
+        <Button type="submit" size="sm" className="rounded-full px-3.5 h-10 shrink-0">
+          Find
+        </Button>
+      </form>
+
+      {/* Exact Username Match Section (runs only on Enter / Find submit) */}
+      {submittedUsername && (
+        <div className="space-y-2 rounded-2xl border border-primary/25 bg-primary/5 p-3">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-primary flex items-center gap-1">
+            <Lock className="h-3 w-3" /> Exact Username Lookup: @{submittedUsername}
+          </p>
+          {exactUsernameQuery.isFetching ? (
+            <p className="text-xs text-muted-foreground py-2">Checking exact username...</p>
+          ) : (exactUsernameQuery.data ?? []).length === 0 ? (
+            <p className="text-xs text-muted-foreground py-2">
+              No account found with exact username <strong>@{submittedUsername}</strong>.
+            </p>
+          ) : (
+            (exactUsernameQuery.data ?? []).map((person) => (
+              <div
+                key={person.user_id}
+                className="flex items-center justify-between gap-2 rounded-xl border border-border/60 bg-card p-2.5"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Avatar className="h-9 w-9">
+                    {person.avatar_url && <AvatarImage src={person.avatar_url} alt={person.display_name} />}
+                    <AvatarFallback className="bg-primary/15 text-xs font-bold text-primary">
+                      {person.display_name.charAt(0)}
+                    </AvatarFallback>
+                  </Avatar>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold truncate">{person.display_name}</p>
+                    <p className="text-[11px] text-muted-foreground truncate">@{person.username}</p>
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  className="rounded-full text-xs h-8 px-3.5 shrink-0"
+                  onClick={() => {
+                    startConversationMutation.mutate({ target: person.user_id });
+                    setNewChatDialogOpen(false);
+                    setActiveTab("chats");
+                  }}
+                >
+                  Message
+                </Button>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* Contacts Permission & Recommended Friends Section */}
+      <div className="rounded-2xl border border-border/70 bg-muted/20 p-3 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-bold flex items-center gap-1.5">
+              <Contact className="h-4 w-4 text-emerald-500" /> Recommended from Contacts
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              {contactsGranted
+                ? "Matched securely from your phone contacts."
+                : "Grant contacts permission to find friends who joined CampusHub."}
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant={contactsGranted ? "outline" : "hero"}
+            disabled={isSyncingContacts}
+            onClick={() => void handleSyncDeviceContacts()}
+            className="rounded-full text-xs h-8 px-3 shrink-0"
+          >
+            {isSyncingContacts ? "Matching..." : contactsGranted ? "Resync" : "Sync Contacts"}
+          </Button>
+        </div>
+
+        {(showPhoneFallback || (!isDeviceContactPickerSupported() && contactsGranted)) && (
+          <div className="flex items-center gap-2 pt-1">
+            <div className="relative flex-1">
+              <Phone className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+              <Input
+                placeholder="Match friend's phone (e.g. 08012345678)..."
+                value={manualPhoneInput}
+                onChange={(e) => setManualPhoneInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleMatchManualPhones();
+                  }
+                }}
+                className="pl-8 h-9 rounded-full text-base md:text-xs bg-background"
+              />
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              disabled={!manualPhoneInput.trim() || isSyncingContacts}
+              onClick={() => void handleMatchManualPhones()}
+              className="rounded-full h-9 text-xs px-3 shrink-0"
+            >
+              Match
+            </Button>
+          </div>
+        )}
+
+        {filteredContactFriends.length === 0 ? (
+          <div className="py-4 text-center text-xs text-muted-foreground">
+            {contactsGranted
+              ? "No matched contact friends yet. Try syncing more contacts or enter an exact @username and press Enter."
+              : "For privacy, strangers are hidden. Sync your contacts or type an exact @username and press Enter."}
+          </div>
+        ) : (
+          <div className="space-y-1.5 max-h-52 overflow-y-auto">
+            {filteredContactFriends.map((person) => (
+              <div
+                key={person.user_id}
+                className="flex items-center justify-between gap-2 rounded-xl border border-border/50 bg-card p-2.5"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Avatar className="h-9 w-9">
+                    {person.avatar_url && <AvatarImage src={person.avatar_url} alt={person.display_name} />}
+                    <AvatarFallback className="bg-emerald-500/15 text-xs font-bold text-emerald-600">
+                      {person.display_name.charAt(0)}
+                    </AvatarFallback>
+                  </Avatar>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold truncate">{person.display_name}</p>
+                    <p className="text-[11px] text-muted-foreground truncate">
+                      @{person.username || "student"} · In your contacts
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  className="rounded-full text-xs h-8 px-3.5 shrink-0"
+                  onClick={() => {
+                    startConversationMutation.mutate({ target: person.user_id });
+                    setNewChatDialogOpen(false);
+                    setActiveTab("chats");
+                  }}
+                >
+                  Chat
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
 
   return (
     <div className="relative flex h-[calc(100dvh-9rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] md:h-[calc(100vh-7rem)] gap-0 md:gap-4 overflow-hidden w-full max-w-full min-w-0">
@@ -649,17 +1152,17 @@ const Messages = () => {
           selectedChat ? "hidden md:flex" : "flex"
         }`}
       >
-        {/* WhatsApp Top Bar */}
-        <div className="shrink-0 px-3.5 pt-3 pb-2 border-b border-border/50 bg-background/95 backdrop-blur-xl">
+        {/* Top Bar (Always crisp) + Collapsible Feed-like Search/Tabs Section */}
+        <div className="shrink-0 px-3.5 pt-2.5 pb-2 border-b border-border/50 bg-background/95 backdrop-blur-xl">
           <div className="flex items-center justify-between">
-            <h1 className="font-display font-bold text-2xl tracking-tight">Chats</h1>
+            <h1 className="font-display font-bold text-xl sm:text-2xl tracking-tight">Chats</h1>
             <div className="flex items-center gap-1">
               <Button
                 type="button"
                 variant="ghost"
                 size="icon"
                 onClick={() => void triggerChatsRefresh()}
-                className="h-9 w-9 rounded-full text-muted-foreground hover:text-foreground"
+                className="h-8 w-8 rounded-full text-muted-foreground hover:text-foreground"
                 title="Refresh Chats"
               >
                 <RefreshCw className={`h-4 w-4 ${isRefreshing ? "animate-spin text-primary" : ""}`} />
@@ -669,10 +1172,10 @@ const Messages = () => {
                 variant="ghost"
                 size="icon"
                 onClick={() => window.dispatchEvent(new CustomEvent("campushub:open-new-status"))}
-                className="h-9 w-9 rounded-full text-muted-foreground hover:text-foreground"
+                className="h-8 w-8 rounded-full text-muted-foreground hover:text-foreground"
                 title="Add Status"
               >
-                <Camera className="h-5 w-5" />
+                <Camera className="h-4 w-4" />
               </Button>
               <Button
                 type="button"
@@ -685,8 +1188,8 @@ const Messages = () => {
               </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button type="button" variant="ghost" size="icon" className="h-9 w-9 rounded-full">
-                    <MoreVertical className="h-5 w-5" />
+                  <Button type="button" variant="ghost" size="icon" className="h-8 w-8 rounded-full">
+                    <MoreVertical className="h-4 w-4" />
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-52">
@@ -706,9 +1209,11 @@ const Messages = () => {
                     <CheckCheck className="mr-2 h-4 w-4 text-sky-500" />
                     Mark all as read
                   </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => setChatFilter(chatFilter === "archived" ? "all" : "archived")}>
+                  <DropdownMenuItem onClick={() => setArchivedPanelOpen((v) => !v)}>
                     <Archive className="mr-2 h-4 w-4" />
-                    {chatFilter === "archived" ? "Back to All Chats" : `Archived (${archivedCount})`}
+                    {archivedPanelOpen
+                      ? "Hide Archived Chats"
+                      : `Archived Chats (${archivedConversations.length})`}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => setChatStyle("telegram")}>
@@ -725,87 +1230,161 @@ const Messages = () => {
             </div>
           </div>
 
-          {/* WhatsApp Rounded Search Bar */}
-          <div className="relative mt-2.5">
-            <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              placeholder="Ask Meta/Campus or search chats..."
-              value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
-              className="pl-10 rounded-full bg-muted/60 border-none h-9 text-base md:text-sm"
-            />
-          </div>
+          {/* Collapsible Search & Tabs (shrinks out when scrolling down like the Feed page!) */}
+          <div
+            className={`transition-all duration-250 ease-out overflow-hidden ${
+              headerShrunk && activeTab === "chats"
+                ? "max-h-0 opacity-0 mt-0 pointer-events-none"
+                : "max-h-32 opacity-100 mt-2"
+            }`}
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (searchQuery.trim()) {
+                  handleExactUsernameSubmit(searchQuery);
+                  setActiveTab("directory");
+                }
+              }}
+              className="relative"
+            >
+              <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                placeholder="Search chats, contact friends, or @username + Enter..."
+                value={searchQuery}
+                onChange={(event) => {
+                  setSearchQuery(event.target.value);
+                  if (!event.target.value.trim()) setSubmittedUsername("");
+                }}
+                className="pl-10 rounded-full bg-muted/60 border-none h-9 text-base md:text-sm"
+              />
+            </form>
 
-          {/* Sub-navigation Tabs: Chats | Lookup | Groups */}
-          <div className="pt-2.5">
-            <Tabs value={activeTab} onValueChange={(val: any) => setActiveTab(val)}>
-              <TabsList className="w-full grid grid-cols-3 bg-muted/60 p-1 rounded-xl h-9">
-                <TabsTrigger value="chats" className="text-xs font-semibold rounded-lg">
-                  Chats ({conversations.length})
-                </TabsTrigger>
-                <TabsTrigger value="directory" className="text-xs font-semibold flex items-center gap-1 rounded-lg">
-                  <Search className="w-3 h-3 text-primary" /> Lookup
-                </TabsTrigger>
-                <TabsTrigger value="communities" className="text-xs font-semibold flex items-center gap-1 rounded-lg">
-                  <Radio className="w-3 h-3 text-emerald-500" /> Groups
-                </TabsTrigger>
-              </TabsList>
-            </Tabs>
+            <div className="pt-2">
+              <Tabs value={activeTab} onValueChange={(val: any) => setActiveTab(val)}>
+                <TabsList className="w-full grid grid-cols-3 bg-muted/60 p-1 rounded-xl h-9">
+                  <TabsTrigger value="chats" className="text-xs font-semibold rounded-lg">
+                    Chats ({filteredConversations.length})
+                  </TabsTrigger>
+                  <TabsTrigger value="directory" className="text-xs font-semibold flex items-center gap-1 rounded-lg">
+                    <Contact className="w-3 h-3 text-emerald-500" /> Friends
+                  </TabsTrigger>
+                  <TabsTrigger value="communities" className="text-xs font-semibold flex items-center gap-1 rounded-lg">
+                    <Radio className="w-3 h-3 text-sky-500" /> Groups
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
+            </div>
           </div>
         </div>
 
-        {/* Scrollable WhatsApp Chats List + Pull-to-Refresh */}
+        {/* Scrollable WhatsApp Chats List + Pull-to-Refresh + Telegram Hard-Pull Archived */}
         <div
           ref={listScrollRef}
+          onScroll={handleListScroll}
           onTouchStart={handleListTouchStart}
           onTouchMove={handleListTouchMove}
           onTouchEnd={handleListTouchEnd}
           onTouchCancel={handleListTouchEnd}
           className="flex-1 overflow-y-auto overflow-x-clip"
         >
-          {/* Animated CampusHub Logo Pull-to-Refresh Dropdown */}
+          {/* Pull-to-Refresh OR Hard-Swipe-Down Archived Trigger */}
           <div
             aria-hidden={!isRefreshing && pullDistance === 0}
             style={{ height: isRefreshing ? 72 : pullDistance }}
-            className={`flex flex-col items-center justify-center overflow-hidden bg-gradient-to-b from-emerald-500/5 to-transparent ${
-              isPulling ? "" : "transition-[height] duration-300 ease-out"
-            } ${isRefreshing || pullDistance > 6 ? "border-b border-border/50" : ""}`}
+            className={`flex flex-col items-center justify-center overflow-hidden ${
+              pullDistance >= ARCHIVE_HARD_THRESHOLD
+                ? "bg-sky-500/15"
+                : "bg-gradient-to-b from-emerald-500/5 to-transparent"
+            } ${isPulling ? "" : "transition-[height] duration-300 ease-out"} ${
+              isRefreshing || pullDistance > 6 ? "border-b border-border/50" : ""
+            }`}
           >
-            <div className="relative flex flex-col items-center justify-center gap-1">
-              <img
-                src="/hub-refresh-logo.png"
-                alt="Refreshing Chats"
-                style={
-                  !isRefreshing
-                    ? {
-                        transform: `scale(${Math.min(1.06, 0.55 + (pullDistance / PULL_THRESHOLD) * 0.45)}) rotate(${
-                          Math.min(0, -14 + (pullDistance / PULL_THRESHOLD) * 14)
-                        }deg)`,
-                        opacity: Math.min(1, 0.25 + (pullDistance / PULL_THRESHOLD) * 0.75),
-                      }
-                    : undefined
-                }
-                className={`h-9 w-auto object-contain select-none ${isRefreshing ? "animate-hub-refresh" : ""}`}
-              />
-              {(isRefreshing || pullDistance >= 28) && (
-                <span className="text-[10px] font-semibold text-muted-foreground">
-                  {isRefreshing
-                    ? "Refreshing chats..."
-                    : pullDistance >= PULL_THRESHOLD
-                    ? "Release to refresh"
-                    : "Pull to refresh"}
+            {pullDistance >= ARCHIVE_HARD_THRESHOLD ? (
+              <div className="flex flex-col items-center justify-center gap-1 text-sky-600 dark:text-sky-400">
+                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-sky-500 text-white shadow-sm scale-110 transition-transform">
+                  <Archive className="h-4 w-4" />
+                </div>
+                <span className="text-[11px] font-bold">
+                  Release for Archived Chats ({archivedConversations.length})
                 </span>
-              )}
-            </div>
+              </div>
+            ) : (
+              <div className="relative flex flex-col items-center justify-center gap-1">
+                <img
+                  src="/hub-refresh-logo.png"
+                  alt="Refreshing Chats"
+                  style={
+                    !isRefreshing
+                      ? {
+                          transform: `scale(${Math.min(1.06, 0.55 + (pullDistance / REFRESH_THRESHOLD) * 0.45)}) rotate(${
+                            Math.min(0, -14 + (pullDistance / REFRESH_THRESHOLD) * 14)
+                          }deg)`,
+                          opacity: Math.min(1, 0.25 + (pullDistance / REFRESH_THRESHOLD) * 0.75),
+                        }
+                      : undefined
+                  }
+                  className={`h-9 w-auto object-contain select-none ${isRefreshing ? "animate-hub-refresh" : ""}`}
+                />
+                {(isRefreshing || pullDistance >= 26) && (
+                  <span className="text-[10px] font-semibold text-muted-foreground">
+                    {isRefreshing
+                      ? "Refreshing chats..."
+                      : pullDistance >= REFRESH_THRESHOLD
+                      ? "Release to refresh · Keep pulling for Archived"
+                      : "Pull to refresh"}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
-          {/* Telegram Status Swipe Carousel */}
+          {/* Telegram-Style Swipe-Up-to-Close Archived Chats Drawer */}
+          {archivedPanelOpen && (
+            <div
+              onTouchStart={handleArchivedTouchStart}
+              onTouchMove={handleArchivedTouchMove}
+              className="border-b-2 border-sky-500/30 bg-muted/35 animate-in slide-in-from-top-3 duration-200"
+            >
+              <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-border/50 bg-sky-500/10">
+                <div className="flex items-center gap-2">
+                  <Archive className="h-4 w-4 text-sky-500" />
+                  <span className="text-sm font-bold">Archived Chats ({archivedConversations.length})</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setArchivedPanelOpen(false)}
+                  className="inline-flex items-center gap-1 rounded-full bg-background/80 px-2.5 py-1 text-[11px] font-semibold text-muted-foreground hover:text-foreground border border-border/60"
+                >
+                  <ArrowUp className="h-3 w-3" /> Swipe up to close
+                </button>
+              </div>
+
+              {archivedConversations.length === 0 ? (
+                <p className="px-4 py-6 text-center text-xs text-muted-foreground">
+                  No archived chats. Use a chat&apos;s ⋯ menu to archive conversations.
+                </p>
+              ) : (
+                archivedConversations.map((c) => renderChatRow(c, true))
+              )}
+            </div>
+          )}
+
+          {/* Collapsible Telegram Status Carousel */}
           {activeTab === "chats" && (
-            <StoriesCarousel
-              onSelectUserForChat={(userId, initialMessage) => {
-                startConversationMutation.mutate({ target: userId, prefill: initialMessage });
-              }}
-            />
+            <div
+              className={`transition-all duration-250 ease-out overflow-hidden ${
+                headerShrunk
+                  ? "max-h-0 opacity-0 pointer-events-none"
+                  : "max-h-40 opacity-100"
+              }`}
+            >
+              <StoriesCarousel
+                onSelectUserForChat={(userId, initialMessage) => {
+                  startConversationMutation.mutate({ target: userId, prefill: initialMessage });
+                }}
+              />
+            </div>
           )}
 
           {activeTab === "chats" && (
@@ -820,7 +1399,6 @@ const Messages = () => {
                     { id: "all", label: "All" },
                     { id: "unread", label: "Unread", count: totalUnreadCount },
                     { id: "groups", label: "Groups" },
-                    { id: "archived", label: "Archived", count: archivedCount },
                   ] as const
                 ).map((chip) => (
                   <button
@@ -847,25 +1425,56 @@ const Messages = () => {
                 ))}
               </div>
 
-              {/* WhatsApp Archived Shortcut Row */}
-              {chatFilter === "all" && archivedCount > 0 && (
+              {/* Live Contact Recommendations when typing in Search Bar */}
+              {searchQuery.trim().length > 0 && filteredContactFriends.length > 0 && (
+                <div className="border-b border-border/50 bg-emerald-500/5 px-3.5 py-2 space-y-1.5">
+                  <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                    Recommended Friends from Contacts
+                  </p>
+                  {filteredContactFriends.slice(0, 4).map((friend) => (
+                    <button
+                      key={friend.user_id}
+                      type="button"
+                      onClick={() => startConversationMutation.mutate({ target: friend.user_id })}
+                      className="flex w-full items-center justify-between rounded-xl px-2 py-1.5 hover:bg-muted/60 text-left"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Avatar className="h-8 w-8">
+                          {friend.avatar_url && <AvatarImage src={friend.avatar_url} alt={friend.display_name} />}
+                          <AvatarFallback className="bg-emerald-500/15 text-xs text-emerald-600 font-bold">
+                            {friend.display_name.charAt(0)}
+                          </AvatarFallback>
+                        </Avatar>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold truncate">{friend.display_name}</p>
+                          <p className="text-[11px] text-muted-foreground truncate">@{friend.username || "student"}</p>
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-semibold text-emerald-600">Chat</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Exact @username prompt hint when searching in Chats */}
+              {searchQuery.trim().length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setChatFilter("archived")}
-                  className="flex w-full items-center justify-between px-4 py-2.5 border-b border-border/40 hover:bg-muted/40 transition-colors text-left"
+                  onClick={() => {
+                    handleExactUsernameSubmit(searchQuery);
+                    setActiveTab("directory");
+                  }}
+                  className="flex w-full items-center justify-between border-b border-border/40 bg-primary/5 px-3.5 py-2 text-xs text-primary hover:bg-primary/10"
                 >
-                  <div className="flex items-center gap-3">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-full bg-muted text-emerald-600">
-                      <Archive className="h-4 w-4" />
-                    </div>
-                    <span className="text-sm font-semibold">Archived</span>
-                  </div>
-                  <span className="text-xs font-semibold text-emerald-600">{archivedCount}</span>
+                  <span>
+                    Look up exact username <strong>@{searchQuery.trim().replace(/^@/, "")}</strong>
+                  </span>
+                  <span className="font-semibold">Search →</span>
                 </button>
               )}
 
               {/* Verified CampusHub Official Broadcast Channel */}
-              {chatFilter === "all" && (
+              {chatFilter === "all" && !searchQuery.trim() && (
                 <button
                   type="button"
                   onClick={() => setOfficialChannelOpen(true)}
@@ -898,254 +1507,34 @@ const Messages = () => {
                 <div className="p-8 text-center text-sm text-muted-foreground">
                   <MessageSquarePlus className="mx-auto mb-2 h-10 w-10 text-muted-foreground/50" />
                   <p className="font-semibold text-foreground">
-                    {chatFilter === "unread"
-                      ? "No unread chats"
-                      : chatFilter === "archived"
-                      ? "No archived chats"
-                      : "No chats yet"}
+                    {chatFilter === "unread" ? "No unread chats" : "No chats yet"}
                   </p>
                   <p className="text-xs mt-1">
                     {chatFilter === "unread"
                       ? "Every message has been read."
-                      : "Tap New Chat to message any student or vendor."}
+                      : "Sync contacts or enter a friend's exact @username to start chatting."}
                   </p>
+                  {chatFilter !== "unread" && (
+                    <Button
+                      size="sm"
+                      variant="hero"
+                      className="mt-3 rounded-full text-xs gap-1.5"
+                      onClick={() => setNewChatDialogOpen(true)}
+                    >
+                      <UserPlus className="h-3.5 w-3.5" /> Find Friends
+                    </Button>
+                  )}
                 </div>
               ) : (
-                filteredConversations.map((conversation) => {
-                  const isPinned = pinnedChats.includes(conversation.id);
-                  const isMuted = mutedChats.includes(conversation.id);
-                  const isArchived = archivedChats.includes(conversation.id);
-                  const isSelected = selectedChat === conversation.id;
-
-                  return (
-                    <div
-                      key={conversation.id}
-                      className={`group flex items-center gap-3 px-3.5 py-3 border-b border-border/40 transition-colors cursor-pointer ${
-                        isSelected ? "bg-primary/10" : "hover:bg-muted/45"
-                      }`}
-                      onClick={() => setSelectedChat(conversation.id)}
-                    >
-                      <div className="relative shrink-0">
-                        <Avatar className="h-12 w-12 border border-border/60">
-                          {conversation.avatarUrl && (
-                            <AvatarImage src={conversation.avatarUrl} alt={conversation.name} />
-                          )}
-                          <AvatarFallback className="bg-primary/15 text-primary font-bold">
-                            {conversation.name.charAt(0)}
-                          </AvatarFallback>
-                        </Avatar>
-                        <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 rounded-full border-2 border-background" />
-                      </div>
-
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <p className="truncate text-[15px] font-semibold text-foreground">
-                            {conversation.name}
-                          </p>
-                          <span
-                            className={`text-[11px] shrink-0 ${
-                              conversation.unread > 0
-                                ? "text-emerald-600 dark:text-emerald-400 font-semibold"
-                                : "text-muted-foreground"
-                            }`}
-                          >
-                            {conversation.time}
-                          </span>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 mt-0.5">
-                          <div className="flex items-center gap-1 min-w-0 flex-1">
-                            {conversation.lastMessageIsMine && (
-                              conversation.lastMessageIsRead ? (
-                                <CheckCheck className="h-3.5 w-3.5 text-sky-500 shrink-0" />
-                              ) : (
-                                <Check className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                              )
-                            )}
-                            <p className="truncate text-xs text-muted-foreground">
-                              {blockedUsers.includes(conversation.otherUserId) ? (
-                                <span className="text-destructive font-medium">[Blocked]</span>
-                              ) : (
-                                conversation.lastMessage
-                              )}
-                            </p>
-                          </div>
-
-                          <div
-                            className="flex items-center gap-1.5 shrink-0"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            {isPinned && <Pin className="h-3.5 w-3.5 text-muted-foreground" />}
-                            {isMuted && <BellOff className="h-3.5 w-3.5 text-muted-foreground" />}
-                            {conversation.unread > 0 && (
-                              <span className="inline-flex items-center justify-center h-5 min-w-[20px] px-1.5 rounded-full bg-emerald-600 text-white font-bold text-[11px] tabular-nums">
-                                {conversation.unread}
-                              </span>
-                            )}
-
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
-                                <button
-                                  type="button"
-                                  className="h-7 w-7 flex items-center justify-center rounded-full text-muted-foreground hover:bg-muted opacity-75 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
-                                  aria-label="Chat actions"
-                                >
-                                  <MoreVertical className="h-4 w-4" />
-                                </button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end" className="w-48">
-                                <DropdownMenuItem
-                                  onClick={() =>
-                                    toggleChatFlag(
-                                      conversation.id,
-                                      pinnedChats,
-                                      setPinnedChats,
-                                      `campushub_pinned_chats:${user?.id}`,
-                                      "Chat pinned to top",
-                                      "Chat unpinned",
-                                    )
-                                  }
-                                >
-                                  <Pin className="mr-2 h-4 w-4" />
-                                  {isPinned ? "Unpin chat" : "Pin chat"}
-                                </DropdownMenuItem>
-                                <DropdownMenuItem
-                                  onClick={() =>
-                                    toggleChatFlag(
-                                      conversation.id,
-                                      mutedChats,
-                                      setMutedChats,
-                                      `campushub_muted_chats:${user?.id}`,
-                                      "Notifications muted",
-                                      "Notifications unmuted",
-                                    )
-                                  }
-                                >
-                                  <BellOff className="mr-2 h-4 w-4" />
-                                  {isMuted ? "Unmute" : "Mute notifications"}
-                                </DropdownMenuItem>
-                                {conversation.unread > 0 ? (
-                                  <DropdownMenuItem
-                                    onClick={() => {
-                                      if (user?.id) {
-                                        void markConversationAsRead(
-                                          user.id,
-                                          conversation.id,
-                                          conversation.lastMessageAt,
-                                        ).then(() => {
-                                          queryClient.invalidateQueries({
-                                            queryKey: ["conversations", user.id],
-                                          });
-                                          queryClient.invalidateQueries({
-                                            queryKey: ["bottom-nav-unread", user.id],
-                                          });
-                                        });
-                                      }
-                                    }}
-                                  >
-                                    <CheckCheck className="mr-2 h-4 w-4 text-sky-500" />
-                                    Mark as read
-                                  </DropdownMenuItem>
-                                ) : (
-                                  <DropdownMenuItem
-                                    onClick={() => {
-                                      if (user?.id) {
-                                        markManualUnread(user.id, conversation.id);
-                                      }
-                                    }}
-                                  >
-                                    <MessageCircle className="mr-2 h-4 w-4 text-emerald-500" />
-                                    Mark as unread
-                                  </DropdownMenuItem>
-                                )}
-                                <DropdownMenuItem
-                                  onClick={() =>
-                                    toggleChatFlag(
-                                      conversation.id,
-                                      archivedChats,
-                                      setArchivedChats,
-                                      `campushub_archived_chats:${user?.id}`,
-                                      "Chat archived",
-                                      "Chat unarchived",
-                                    )
-                                  }
-                                >
-                                  <Archive className="mr-2 h-4 w-4" />
-                                  {isArchived ? "Unarchive" : "Archive chat"}
-                                </DropdownMenuItem>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem
-                                  className="text-destructive focus:text-destructive"
-                                  onClick={async () => {
-                                    await supabase
-                                      .from("conversations")
-                                      .delete()
-                                      .eq("id", conversation.id);
-                                    if (selectedChat === conversation.id) setSelectedChat(null);
-                                    queryClient.invalidateQueries({
-                                      queryKey: ["conversations", user?.id],
-                                    });
-                                    queryClient.invalidateQueries({
-                                      queryKey: ["bottom-nav-unread", user?.id],
-                                    });
-                                    toast.success("Chat deleted");
-                                  }}
-                                >
-                                  <Trash2 className="mr-2 h-4 w-4" />
-                                  Delete chat
-                                </DropdownMenuItem>
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })
+                filteredConversations.map((conversation) => renderChatRow(conversation, false))
               )}
             </div>
           )}
 
-          {/* DIRECTORY TAB */}
+          {/* FRIENDS / PRIVACY-FIRST DISCOVERY TAB */}
           {activeTab === "directory" && (
-            <div className="space-y-2 p-3">
-              {(peopleSearchQuery.data ?? []).length === 0 ? (
-                <p className="text-xs text-muted-foreground text-center py-6">
-                  No users matching &ldquo;{searchQuery}&rdquo;.
-                </p>
-              ) : (
-                (peopleSearchQuery.data ?? []).map((person) => (
-                  <div
-                    key={person.user_id}
-                    className="p-2.5 rounded-xl border border-border/60 bg-card flex items-center justify-between gap-2"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <Avatar className="h-9 w-9">
-                        {person.avatar_url && <AvatarImage src={person.avatar_url} alt={person.display_name} />}
-                        <AvatarFallback className="bg-primary/10 text-xs text-primary font-bold">
-                          {person.display_name.charAt(0)}
-                        </AvatarFallback>
-                      </Avatar>
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold truncate">{person.display_name}</p>
-                        <p className="text-[11px] text-muted-foreground truncate">
-                          @{person.username || "student"}
-                        </p>
-                      </div>
-                    </div>
-                    <Button
-                      size="sm"
-                      className="rounded-full text-xs shrink-0 h-8 px-3.5"
-                      onClick={() => {
-                        startConversationMutation.mutate({ target: person.user_id });
-                        setActiveTab("chats");
-                      }}
-                    >
-                      Chat
-                    </Button>
-                  </div>
-                ))
-              )}
+            <div className="p-3">
+              {renderFriendDiscoveryBody(searchQuery, setSearchQuery)}
             </div>
           )}
 
@@ -1206,11 +1595,11 @@ const Messages = () => {
             </div>
             <h3 className="font-display font-bold text-lg">CampusHub Chats</h3>
             <p className="text-sm text-muted-foreground max-w-sm mt-1">
-              Select a conversation on the left or start a new chat.
+              Select a conversation on the left, sync your phone contacts, or enter an exact @username.
             </p>
             <Button variant="hero" className="mt-4 gap-1.5 rounded-full" onClick={() => setNewChatDialogOpen(true)}>
               <UserPlus className="h-4 w-4" />
-              Start New Chat
+              Find Friends
             </Button>
           </div>
         )}
@@ -1257,7 +1646,7 @@ const Messages = () => {
                   >
                     {isOtherUserFriend ? (
                       <>
-                        <Check className="h-3.5 w-3.5" /> Friends
+                        <UserCheck className="h-3.5 w-3.5" /> Friends
                       </>
                     ) : (
                       <>
@@ -1311,76 +1700,25 @@ const Messages = () => {
         </DialogContent>
       </Dialog>
 
-      {/* NEW CHAT LOOKUP DIALOG */}
+      {/* PRIVACY-FIRST NEW CHAT / CONTACT FRIENDS / EXACT USERNAME DIALOG */}
       <Dialog open={newChatDialogOpen} onOpenChange={setNewChatDialogOpen}>
-        <DialogContent className="w-[calc(100vw-1rem)] max-w-md rounded-2xl">
+        <DialogContent className="w-[calc(100vw-1rem)] max-w-md rounded-2xl p-4 sm:p-5">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <UserPlus className="h-5 w-5 text-primary" /> Start New Chat
+              <UserPlus className="h-5 w-5 text-primary" /> Find Friends to Chat
             </DialogTitle>
             <DialogDescription>
-              Look up any student, faculty member, or vendor by name or @username.
+              Sync contacts to match phone numbers, or enter a friend&apos;s exact @username and press Enter.
             </DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-4 py-2">
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                placeholder="Type name or @username..."
-                value={userSearchTerm}
-                onChange={(event) => setUserSearchTerm(event.target.value)}
-                className="pl-10 h-10 rounded-full"
-                autoFocus
-              />
-            </div>
-
-            <ScrollArea className="h-64 rounded-xl border p-2">
-              <div className="space-y-2">
-                {(peopleSearchQuery.data ?? []).length === 0 ? (
-                  <p className="text-xs text-muted-foreground text-center py-10">
-                    No students found matching &ldquo;{userSearchTerm}&rdquo;.
-                  </p>
-                ) : (
-                  (peopleSearchQuery.data ?? []).map((person) => (
-                    <div
-                      key={person.user_id}
-                      className="flex items-center justify-between p-2.5 rounded-xl border border-border/60 bg-card"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <Avatar className="h-10 w-10">
-                          {person.avatar_url && <AvatarImage src={person.avatar_url} alt={person.display_name} />}
-                          <AvatarFallback className="bg-primary/10 text-primary font-bold">
-                            {person.display_name.charAt(0)}
-                          </AvatarFallback>
-                        </Avatar>
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold truncate">{person.display_name}</p>
-                          <p className="text-[11px] text-muted-foreground truncate">
-                            @{person.username || "student"}
-                          </p>
-                        </div>
-                      </div>
-                      <Button
-                        size="sm"
-                        className="rounded-full text-xs shrink-0 h-8 px-3.5"
-                        onClick={() => {
-                          startConversationMutation.mutate({ target: person.user_id });
-                          setNewChatDialogOpen(false);
-                        }}
-                      >
-                        Chat
-                      </Button>
-                    </div>
-                  ))
-                )}
-              </div>
-            </ScrollArea>
+          <div className="py-1">
+            {renderFriendDiscoveryBody(userSearchTerm, setUserSearchTerm)}
           </div>
 
           <DialogFooter>
             <Button variant="outline" onClick={() => setNewChatDialogOpen(false)}>
-              Cancel
+              Close
             </Button>
           </DialogFooter>
         </DialogContent>

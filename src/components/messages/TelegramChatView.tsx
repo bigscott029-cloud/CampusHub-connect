@@ -138,12 +138,15 @@ export const TelegramChatView = ({
   const [chatExitOffset, setChatExitOffset] = useState(0);
   const chatSwipeRef = useRef<{ x: number; y: number } | null>(null);
 
-  // Swipe-bubble-to-reply state
+  // Swipe-bubble-to-reply state (synchronous refs prevent missed flicks & accidental menu opens)
   const [swipingBubbleId, setSwipingBubbleId] = useState<string | null>(null);
   const [bubbleSwipeX, setBubbleSwipeX] = useState(0);
-  const bubbleTouchRef = useRef<{ x: number; y: number; msg: MessageView } | null>(null);
+  const bubbleTouchRef = useRef<{ x: number; y: number; msg: MessageView; locked: "h" | "v" | null } | null>(null);
+  const bubbleSwipeXRef = useRef(0);
+  const suppressBubbleClickRef = useRef(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const composerInputRef = useRef<HTMLInputElement>(null);
   const msgRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   // Load reactions/pinned when conversation switches
@@ -349,39 +352,59 @@ export const TelegramChatView = ({
     setChatExitOffset(0);
   };
 
-  // Swipe-Bubble-to-Reply handlers
-  const handleBubbleTouchStart = (msg: MessageView, e: React.TouchEvent<HTMLDivElement>) => {
-    const touch = e.touches[0];
-    if (!touch) return;
-    bubbleTouchRef.current = { x: touch.clientX, y: touch.clientY, msg };
+  // Swipe-Bubble-to-Reply handlers (works anywhere on the message row, mobile touch + desktop pointer)
+  const startBubbleSwipe = (msg: MessageView, clientX: number, clientY: number) => {
+    bubbleSwipeXRef.current = 0;
+    bubbleTouchRef.current = { x: clientX, y: clientY, msg, locked: null };
   };
 
-  const handleBubbleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (!bubbleTouchRef.current) return;
-    const touch = e.touches[0];
-    if (!touch) return;
-    const dx = touch.clientX - bubbleTouchRef.current.x;
-    const dy = Math.abs(touch.clientY - bubbleTouchRef.current.y);
-    if (dy > 24) {
-      bubbleTouchRef.current = null;
-      setSwipingBubbleId(null);
-      setBubbleSwipeX(0);
-      return;
+  const moveBubbleSwipe = (clientX: number, clientY: number, stopProp?: () => void) => {
+    const active = bubbleTouchRef.current;
+    if (!active) return;
+    const dx = clientX - active.x;
+    const dy = clientY - active.y;
+
+    if (!active.locked) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
+        active.locked = "v";
+        bubbleTouchRef.current = null;
+        setSwipingBubbleId(null);
+        setBubbleSwipeX(0);
+        bubbleSwipeXRef.current = 0;
+        return;
+      }
+      if (dx < -8) {
+        active.locked = "h";
+        suppressBubbleClickRef.current = true;
+      }
     }
-    // Swipe left on any bubble to reply (keeps swipe-right free for exiting the chat!)
-    if (dx < -10) {
-      e.stopPropagation();
-      setSwipingBubbleId(bubbleTouchRef.current.msg.id);
-      setBubbleSwipeX(Math.max(-68, dx * 0.65));
+
+    if (active.locked === "h") {
+      stopProp?.();
+      const clamped = Math.max(-72, Math.min(0, dx * 0.72));
+      bubbleSwipeXRef.current = clamped;
+      setSwipingBubbleId(active.msg.id);
+      setBubbleSwipeX(clamped);
     }
   };
 
-  const handleBubbleTouchEnd = () => {
-    if (bubbleTouchRef.current && bubbleSwipeX <= -44) {
-      setReplyTarget(bubbleTouchRef.current.msg);
+  const endBubbleSwipe = () => {
+    const active = bubbleTouchRef.current;
+    const finalX = bubbleSwipeXRef.current;
+    if (active && finalX <= -36) {
+      setReplyTarget(active.msg);
       setEditingTarget(null);
+      setActiveBubbleMenuId(null);
+      setTimeout(() => composerInputRef.current?.focus(), 60);
+    }
+    if (Math.abs(finalX) > 6) {
+      suppressBubbleClickRef.current = true;
+      setTimeout(() => {
+        suppressBubbleClickRef.current = false;
+      }, 120);
     }
     bubbleTouchRef.current = null;
+    bubbleSwipeXRef.current = 0;
     setSwipingBubbleId(null);
     setBubbleSwipeX(0);
   };
@@ -599,15 +622,42 @@ export const TelegramChatView = ({
               )}
 
               <div
-                className={`relative flex items-end ${isMine ? "justify-end" : "justify-start"} ${
+                onTouchStart={(e) => {
+                  const t = e.touches[0];
+                  if (t) startBubbleSwipe(message, t.clientX, t.clientY);
+                }}
+                onTouchMove={(e) => {
+                  const t = e.touches[0];
+                  if (t) moveBubbleSwipe(t.clientX, t.clientY, () => e.stopPropagation());
+                }}
+                onTouchEnd={endBubbleSwipe}
+                onTouchCancel={endBubbleSwipe}
+                onPointerDown={(e) => {
+                  if (e.pointerType === "mouse" && e.button === 0) {
+                    startBubbleSwipe(message, e.clientX, e.clientY);
+                  }
+                }}
+                onPointerMove={(e) => {
+                  if (e.pointerType === "mouse" && e.buttons === 1) {
+                    moveBubbleSwipe(e.clientX, e.clientY, () => e.stopPropagation());
+                  }
+                }}
+                onPointerUp={(e) => {
+                  if (e.pointerType === "mouse") endBubbleSwipe();
+                }}
+                className={`relative flex items-end touch-pan-y select-none ${isMine ? "justify-end" : "justify-start"} ${
                   isFirstInGroup ? "mt-2" : "mt-0.5"
                 }`}
               >
-                {/* Swipe-left Reply Indicator */}
-                {swipeX < -10 && (
+                {/* Swipe-left Reply Indicator (locks solid blue past -36px threshold) */}
+                {swipeX < -6 && (
                   <div
-                    className="absolute right-2 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-full bg-sky-500/20 text-sky-500"
-                    style={{ opacity: Math.min(1, Math.abs(swipeX) / 40) }}
+                    className={`absolute right-2 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-full transition-transform ${
+                      swipeX <= -36
+                        ? "bg-sky-500 text-white scale-110 shadow-sm"
+                        : "bg-sky-500/20 text-sky-500 scale-95"
+                    }`}
+                    style={{ opacity: Math.min(1, Math.abs(swipeX) / 30) }}
                   >
                     <CornerUpLeft className="h-4 w-4" />
                   </div>
@@ -615,14 +665,13 @@ export const TelegramChatView = ({
 
                 <Popover
                   open={activeBubbleMenuId === message.id}
-                  onOpenChange={(open) => setActiveBubbleMenuId(open ? message.id : null)}
+                  onOpenChange={(open) => {
+                    if (open && suppressBubbleClickRef.current) return;
+                    setActiveBubbleMenuId(open ? message.id : null);
+                  }}
                 >
                   <PopoverTrigger asChild>
                     <div
-                      onTouchStart={(e) => handleBubbleTouchStart(message, e)}
-                      onTouchMove={handleBubbleTouchMove}
-                      onTouchEnd={handleBubbleTouchEnd}
-                      onTouchCancel={handleBubbleTouchEnd}
                       style={{
                         transform: swipeX ? `translate3d(${swipeX}px, 0, 0)` : undefined,
                         transition: swipeX ? "none" : "transform 180ms ease-out",
@@ -985,6 +1034,7 @@ export const TelegramChatView = ({
               </Popover>
 
               <Input
+                ref={composerInputRef}
                 placeholder={editingTarget ? "Edit message..." : `Message ${conversation.name}...`}
                 value={newMessage}
                 onChange={(event) => onChangeNewMessage(event.target.value)}

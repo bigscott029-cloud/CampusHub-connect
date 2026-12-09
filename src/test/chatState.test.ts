@@ -9,6 +9,7 @@ import {
   formatMessagePreview,
   parseChatMessage,
 } from "@/components/messages/chatTypes";
+import { normalizePhoneTail10 } from "@/lib/contactDiscovery";
 
 describe("Real-time per-chat unread count sync", () => {
   const userId = "user-1";
@@ -79,5 +80,11 @@ describe("Telegram message encoding & parsing", () => {
     const parsed = parseChatMessage(encoded);
     expect(parsed.forwardHeader).toBe("Tunde");
     expect(parsed.body).toBe("Exam moved to Friday");
+  });
+
+  it("normalizes Nigerian and international phone formats consistently", () => {
+    expect(normalizePhoneTail10("+234 805 145 4564")).toBe("8051454564");
+    expect(normalizePhoneTail10("0805-145-4564")).toBe("8051454564");
+    expect(normalizePhoneTail10("123")).toBe("");
   });
 });
