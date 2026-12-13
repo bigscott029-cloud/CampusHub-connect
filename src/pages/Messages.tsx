@@ -57,6 +57,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -342,7 +343,9 @@ const Messages = () => {
           : Promise.resolve({ data: [] }),
       ]);
 
-      const profileMap = new Map((profiles ?? []).map((profile: any) => [profile.user_id, profile]));
+      const profileMap = new Map<string, any>(
+        (profiles ?? []).map((profile: any) => [profile.user_id, profile]),
+      );
       const latestMap = new Map<string, any>();
       (latestMessages ?? []).forEach((message: any) => {
         if (!latestMap.has(message.conversation_id)) latestMap.set(message.conversation_id, message);
@@ -536,7 +539,7 @@ const Messages = () => {
       incomingMsgs.some((m) => !m.is_read) ||
       (conversationsQuery.data?.find((c) => c.id === selectedChat)?.unread ?? 0) > 0;
 
-    if (hasUnreadIncoming || msgs.length >= 0) {
+    if (hasUnreadIncoming) {
       void markConversationAsRead(user.id, selectedChat, latestIncoming).then(() => {
         queryClient.invalidateQueries({ queryKey: ["bottom-nav-unread", user.id] });
         queryClient.invalidateQueries({ queryKey: ["conversations", user.id] });

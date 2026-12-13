@@ -46,7 +46,7 @@ const PERSONA_CONFIGS: Record<AudiencePersona, PersonaConfig> = {
     subheadline: "Real-time campus gists, roommate matchers, exam alerts, and student gear trading.",
     bgGradient: "from-blue-950/45 via-slate-950/35 to-black/75",
     // Unsplash curated warm campus student life photography
-    bgImage: "https://images.unsplash.com/photo-1523240795612-9a054b0db644?auto=format&fit=crop&w=1600&q=80",
+    bgImage: "https://images.unsplash.com/photo-1523240795612-9a054b0db644?auto=format&fit=crop&w=1080&q=75",
     accentColor: "from-blue-500 to-indigo-500",
     primaryActionLabel: "Enter Student Feed",
     secondaryActionLabel: "Find Roommates",
@@ -60,7 +60,7 @@ const PERSONA_CONFIGS: Record<AudiencePersona, PersonaConfig> = {
     subheadline: "Post hostel units, list marketplace inventory, sponsor ads, and close buyer inquiries.",
     bgGradient: "from-amber-950/45 via-zinc-950/35 to-black/75",
     // Unsplash modern commerce/office setting
-    bgImage: "https://images.unsplash.com/photo-1497366216548-37526070297c?auto=format&fit=crop&w=1600&q=80",
+    bgImage: "https://images.unsplash.com/photo-1497366216548-37526070297c?auto=format&fit=crop&w=1080&q=75",
     accentColor: "from-amber-500 to-orange-500",
     primaryActionLabel: "Open Vendor Console",
     secondaryActionLabel: "Manage Listings",
@@ -74,7 +74,7 @@ const PERSONA_CONFIGS: Record<AudiencePersona, PersonaConfig> = {
     subheadline: "Connect with fellow peers, join university clubs, follow state trends, and share laughs.",
     bgGradient: "from-emerald-950/45 via-slate-950/35 to-black/75",
     // Friends together laughing happily with smartphones
-    bgImage: "https://images.unsplash.com/photo-1529156069898-49953e39b3ac?auto=format&fit=crop&w=1600&q=80",
+    bgImage: "https://images.unsplash.com/photo-1529156069898-49953e39b3ac?auto=format&fit=crop&w=1080&q=75",
     accentColor: "from-emerald-500 to-teal-500",
     primaryActionLabel: "Join Discussions",
     secondaryActionLabel: "Explore Groups",
@@ -87,7 +87,7 @@ const PERSONA_CONFIGS: Record<AudiencePersona, PersonaConfig> = {
     headline: "Your Campus, Connected Together",
     subheadline: "The modern operating system for Nigerian universities, polytechnics, and colleges.",
     bgGradient: "from-purple-950/45 via-slate-950/35 to-black/75",
-    bgImage: "https://images.unsplash.com/photo-1541339907198-e08756dedf3f?auto=format&fit=crop&w=1600&q=80",
+    bgImage: "https://images.unsplash.com/photo-1541339907198-e08756dedf3f?auto=format&fit=crop&w=1080&q=75",
     accentColor: "from-purple-500 to-pink-500",
     primaryActionLabel: "Explore Campuses",
     secondaryActionLabel: "Create Account",
@@ -125,10 +125,10 @@ export const PWASplashScreen = ({ onDismiss, forceShow = false }: PWASplashScree
     }
     setSelectedPersona(personaToUse);
 
-    // 1.3s introductory signature logo animation then smoothly crossfade to persona card
+    // 900ms introductory signature logo animation then smoothly crossfade to persona card
     const timer = setTimeout(() => {
       setPhase("persona");
-    }, 1300);
+    }, 900);
 
     return () => clearTimeout(timer);
   }, [user]);

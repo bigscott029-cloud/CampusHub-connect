@@ -82,13 +82,14 @@ const DashboardLayout = () => {
   // Realtime sync for header notifications & unread messages
   useEffect(() => {
     if (!user?.id) return;
-    const syncUnread = () => unreadMessagesNavQuery.refetch();
+    const syncUnread = () =>
+      queryClient.invalidateQueries({ queryKey: ["bottom-nav-unread", user.id] });
     const channel = supabase
       .channel(`header-notifs-realtime-${user.id}`)
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "notifications", filter: `user_id=eq.${user.id}` },
-        () => notifCountQuery.refetch(),
+        () => queryClient.invalidateQueries({ queryKey: ["header-unread-notifs", user.id] }),
       )
       .on(
         "postgres_changes",
@@ -101,7 +102,7 @@ const DashboardLayout = () => {
       supabase.removeChannel(channel);
       window.removeEventListener(UNREAD_SYNC_EVENT, syncUnread);
     };
-  }, [user?.id, notifCountQuery, unreadMessagesNavQuery]);
+  }, [user?.id, queryClient]);
 
   // Hide-on-scroll-down, reveal-on-scroll-up (used for non-feed mobile pages)
   useEffect(() => {
