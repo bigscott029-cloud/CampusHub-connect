@@ -467,19 +467,29 @@ export const TelegramChatView = ({
                     {conversation.name.charAt(0)}
                   </AvatarFallback>
                 </Avatar>
-                <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-emerald-500 rounded-full border-2 border-background" />
+                {!isBlocked && conversation.presenceState === "online" && (
+                  <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-emerald-500 rounded-full border-2 border-background" />
+                )}
               </div>
 
               <div className="min-w-0">
                 <p className="font-semibold text-sm truncate max-w-[160px] sm:max-w-[240px]">
                   {conversation.name}
                 </p>
-                <p className="text-[11px] text-sky-500 font-medium truncate">
-                  {isBlocked ? (
-                    <span className="text-destructive">Blocked</span>
-                  ) : (
-                    "online · swipe right to exit"
-                  )}
+                <p
+                  className={`text-[11px] font-medium truncate ${
+                    isBlocked
+                      ? "text-destructive"
+                      : conversation.presenceState === "online"
+                      ? "text-emerald-500"
+                      : conversation.presenceState === "recent"
+                      ? "text-amber-500"
+                      : "text-muted-foreground"
+                  }`}
+                >
+                  {isBlocked
+                    ? "Blocked"
+                    : `${conversation.presenceLabel || "Offline"} · swipe right to exit`}
                 </p>
               </div>
             </button>

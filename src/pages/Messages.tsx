@@ -21,9 +21,9 @@ import {
   Phone,
   Pin,
   Radio,
-  RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
   Trash2,
   UserCheck,
   UserPlus,
@@ -57,7 +57,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -73,6 +72,7 @@ import {
   markManualUnread,
   UNREAD_SYNC_EVENT,
 } from "@/lib/chatReadState";
+import { resolvePresenceStatus, useLiveOnlineUsers } from "@/lib/presence";
 import {
   getSavedContactFriends,
   hasContactPermission,
@@ -114,7 +114,7 @@ const Messages = () => {
   const [searchQuery, setSearchQuery] = useState("");
   const [disappearingEnabled, setDisappearingEnabled] = useState(false);
   const [viewOnce, setViewOnce] = useState(false);
-  const [chatStyle, setChatStyle] = useState<"telegram" | "whatsapp" | "snapchat">("telegram");
+  const chatStyle = "telegram" as const;
   const [newChatDialogOpen, setNewChatDialogOpen] = useState(false);
   const [userSearchTerm, setUserSearchTerm] = useState("");
   const [submittedUsername, setSubmittedUsername] = useState("");
@@ -124,6 +124,14 @@ const Messages = () => {
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [chatFilter, setChatFilter] = useState<"all" | "unread" | "groups">("all");
   const [officialChannelOpen, setOfficialChannelOpen] = useState(false);
+  const [presenceTick, setPresenceTick] = useState(0);
+  const liveOnlineIds = useLiveOnlineUsers(Boolean(user?.id));
+  const [dismissedOfficialIds, setDismissedOfficialIds] = useState<string[]>(() =>
+    loadIdSet(`campushub_dismissed_official:${user?.id}`),
+  );
+  const [seenOfficialIds, setSeenOfficialIds] = useState<string[]>(() =>
+    loadIdSet(`campushub_seen_official:${user?.id}`),
+  );
 
   // Feed-like collapsing top section on scroll + Telegram hard-pull Archived drawer
   const [headerShrunk, setHeaderShrunk] = useState(false);
@@ -314,7 +322,7 @@ const Messages = () => {
         otherUserIds.length
           ? (supabase as any)
               .from("profiles")
-              .select("user_id, display_name, username, user_type, avatar_url, bio, university_id")
+              .select("user_id, display_name, username, user_type, avatar_url, bio, university_id, last_active_at")
               .in("user_id", otherUserIds)
           : Promise.resolve({ data: [] }),
         conversationIds.length
@@ -364,11 +372,91 @@ const Messages = () => {
           lastMessageIsRead: Boolean(latest?.is_read),
           time: latest?.created_at ? formatChatListTime(latest.created_at) : "New",
           unread: unreadCountMap.get(conversation.id) || 0,
-          isOnline: true,
+          lastActiveAt: profile?.last_active_at || null,
+          isOnline: false,
         };
       });
     },
   });
+
+  // Periodic refresh of relative presence ("last seen 2m ago" -> "Offline")
+  useEffect(() => {
+    const timer = window.setInterval(() => setPresenceTick((t) => t + 1), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Ephemeral CampusHub Official Rollout Broadcasts (auto-expires cleanly after 24-48h)
+  const officialBroadcastsQuery = useQuery({
+    queryKey: ["official-channel-broadcasts", user?.id],
+    enabled: Boolean(user?.id),
+    refetchInterval: 60000,
+    queryFn: async () => {
+      const nowIso = new Date().toISOString();
+      const cutoff48h = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+      const [adsRes, notifRes] = await Promise.all([
+        (supabase as any)
+          .from("ads")
+          .select("id, title, description, cta_url, cta_text, created_at, ends_at, placement_type, placement_slots")
+          .eq("status", "active")
+          .or(`ends_at.is.null,ends_at.gt.${nowIso}`)
+          .order("created_at", { ascending: false })
+          .limit(15),
+        user?.id
+          ? supabase
+              .from("notifications")
+              .select("id, title, description, created_at")
+              .eq("user_id", user.id)
+              .eq("type", "official_broadcast")
+              .gte("created_at", cutoff48h)
+              .order("created_at", { ascending: false })
+              .limit(5)
+          : Promise.resolve({ data: [] }),
+      ]);
+
+      const broadcasts: { id: string; title: string; body: string; createdAt: string; expiresAt: string; ctaUrl?: string | null; ctaText?: string | null }[] = [];
+      for (const a of adsRes.data ?? []) {
+        const slots: string[] = Array.isArray(a.placement_slots) ? a.placement_slots : [];
+        const isOfficial = a.placement_type === "official_broadcast" || slots.includes("official_channel");
+        if (!isOfficial) continue;
+        const createdMs = new Date(a.created_at).getTime();
+        const defaultExp = new Date(createdMs + 48 * 60 * 60 * 1000).toISOString();
+        const expiresAt = a.ends_at || defaultExp;
+        if (new Date(expiresAt).getTime() <= Date.now()) continue;
+        broadcasts.push({
+          id: `ad:${a.id}`,
+          title: a.title || "CampusHub Rollout Update",
+          body: a.description || "",
+          createdAt: a.created_at,
+          expiresAt,
+          ctaUrl: a.cta_url,
+          ctaText: a.cta_text,
+        });
+      }
+
+      for (const n of notifRes.data ?? []) {
+        const exp = new Date(new Date(n.created_at).getTime() + 48 * 60 * 60 * 1000).toISOString();
+        if (new Date(exp).getTime() <= Date.now()) continue;
+        broadcasts.push({
+          id: `notif:${n.id}`,
+          title: n.title || "CampusHub Announcement",
+          body: n.description || "",
+          createdAt: n.created_at,
+          expiresAt: exp,
+        });
+      }
+
+      return broadcasts.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    },
+  });
+
+  const activeOfficialBroadcasts = useMemo(
+    () => (officialBroadcastsQuery.data ?? []).filter((b) => !dismissedOfficialIds.includes(b.id)),
+    [officialBroadcastsQuery.data, dismissedOfficialIds],
+  );
+  const hasUnreadOfficial = useMemo(
+    () => activeOfficialBroadcasts.some((b) => !seenOfficialIds.includes(b.id)),
+    [activeOfficialBroadcasts, seenOfficialIds],
+  );
 
   const messagesQuery = useQuery({
     queryKey: ["messages", selectedChat],
@@ -413,12 +501,30 @@ const Messages = () => {
     };
   }, [queryClient, user?.id]);
 
-  // Reset active chat when tapping Chats bottom tab again
+  // Reset active chat when leaving / tapping Chats bottom tab, scroll to top first, then refresh on second tap
   useEffect(() => {
     const handleReset = () => setSelectedChat(null);
+    const handleTabPress = () => {
+      if (selectedChat) {
+        setSelectedChat(null);
+        return;
+      }
+      const scroller = listScrollRef.current;
+      if (scroller && scroller.scrollTop > 20) {
+        setHeaderShrunk(false);
+        scroller.scrollTo({ top: 0, behavior: "smooth" });
+      } else {
+        setHeaderShrunk(false);
+        void triggerChatsRefresh();
+      }
+    };
     window.addEventListener("campushub:reset-chat-selection", handleReset);
-    return () => window.removeEventListener("campushub:reset-chat-selection", handleReset);
-  }, []);
+    window.addEventListener("campushub:chats-tab-press", handleTabPress);
+    return () => {
+      window.removeEventListener("campushub:reset-chat-selection", handleReset);
+      window.removeEventListener("campushub:chats-tab-press", handleTabPress);
+    };
+  }, [selectedChat, triggerChatsRefresh]);
 
   // Mark entire opened conversation as read instantaneously & whenever new messages arrive inside it
   useEffect(() => {
@@ -485,7 +591,19 @@ const Messages = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, user]);
 
-  const conversations = useMemo(() => conversationsQuery.data ?? [], [conversationsQuery.data]);
+  const conversations = useMemo(() => {
+    const raw = conversationsQuery.data ?? [];
+    void presenceTick;
+    return raw.map((c) => {
+      const p = resolvePresenceStatus(c.otherUserId, liveOnlineIds, c.lastActiveAt);
+      return {
+        ...c,
+        isOnline: p.state === "online",
+        presenceState: p.state,
+        presenceLabel: p.label,
+      };
+    });
+  }, [conversationsQuery.data, liveOnlineIds, presenceTick]);
   const selectedConversation = conversations.find((c) => c.id === selectedChat) ?? null;
   const isOtherUserBlocked = Boolean(
     selectedConversation && blockedUsers.includes(selectedConversation.otherUserId),
@@ -820,12 +938,24 @@ const Messages = () => {
               {conversation.name.charAt(0)}
             </AvatarFallback>
           </Avatar>
-          <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 rounded-full border-2 border-background" />
+          {conversation.presenceState === "online" && (
+            <span
+              title="Active now"
+              className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 rounded-full border-2 border-background"
+            />
+          )}
         </div>
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
-            <p className="truncate text-[15px] font-semibold text-foreground">{conversation.name}</p>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <p className="truncate text-[15px] font-semibold text-foreground">{conversation.name}</p>
+              {conversation.presenceState === "recent" && (
+                <span className="shrink-0 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                  · {conversation.presenceLabel}
+                </span>
+              )}
+            </div>
             <span
               className={`text-[11px] shrink-0 ${
                 conversation.unread > 0
@@ -1161,16 +1291,6 @@ const Messages = () => {
                 type="button"
                 variant="ghost"
                 size="icon"
-                onClick={() => void triggerChatsRefresh()}
-                className="h-8 w-8 rounded-full text-muted-foreground hover:text-foreground"
-                title="Refresh Chats"
-              >
-                <RefreshCw className={`h-4 w-4 ${isRefreshing ? "animate-spin text-primary" : ""}`} />
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
                 onClick={() => window.dispatchEvent(new CustomEvent("campushub:open-new-status"))}
                 className="h-8 w-8 rounded-full text-muted-foreground hover:text-foreground"
                 title="Add Status"
@@ -1214,16 +1334,6 @@ const Messages = () => {
                     {archivedPanelOpen
                       ? "Hide Archived Chats"
                       : `Archived Chats (${archivedConversations.length})`}
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => setChatStyle("telegram")}>
-                    Bubble Theme: Telegram {chatStyle === "telegram" ? "✓" : ""}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => setChatStyle("whatsapp")}>
-                    Bubble Theme: WhatsApp {chatStyle === "whatsapp" ? "✓" : ""}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => setChatStyle("snapchat")}>
-                    Bubble Theme: Snapchat {chatStyle === "snapchat" ? "✓" : ""}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -1389,11 +1499,16 @@ const Messages = () => {
 
           {activeTab === "chats" && (
             <div>
-              {/* WhatsApp Filter Chips */}
+              {/* Collapsible WhatsApp Filter Chips (All / Unread / Groups hide on swipe-up scroll just like WhatsApp) */}
               <div
                 data-no-drawer-swipe="true"
-                className="flex items-center gap-1.5 px-3 py-2 overflow-x-auto no-scrollbar border-b border-border/40"
+                className={`transition-all duration-250 ease-out overflow-hidden ${
+                  headerShrunk
+                    ? "max-h-0 opacity-0 pointer-events-none border-b-0"
+                    : "max-h-14 opacity-100 border-b border-border/40"
+                }`}
               >
+                <div className="flex items-center gap-1.5 px-3 py-2 overflow-x-auto no-scrollbar">
                 {(
                   [
                     { id: "all", label: "All" },
@@ -1423,6 +1538,7 @@ const Messages = () => {
                     )}
                   </button>
                 ))}
+                </div>
               </div>
 
               {/* Live Contact Recommendations when typing in Search Bar */}
@@ -1473,34 +1589,53 @@ const Messages = () => {
                 </button>
               )}
 
-              {/* Verified CampusHub Official Broadcast Channel */}
-              {chatFilter === "all" && !searchQuery.trim() && (
-                <button
-                  type="button"
-                  onClick={() => setOfficialChannelOpen(true)}
-                  className="flex w-full items-center gap-3 px-3.5 py-3 border-b border-border/40 hover:bg-muted/40 transition-colors text-left"
-                >
-                  <div className="relative shrink-0">
-                    <div className="h-12 w-12 rounded-full bg-gradient-to-tr from-primary via-emerald-600 to-teal-500 flex items-center justify-center text-white font-bold shadow-xs">
-                      <ShieldCheck className="h-6 w-6" />
-                    </div>
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1 min-w-0">
-                        <p className="truncate text-[15px] font-bold">CampusHub Official</p>
-                        <BadgeCheck className="w-4 h-4 text-primary shrink-0" />
+              {/* Ephemeral CampusHub Official Rollout Channel (pops in only when an active rollout/admin update is live, auto-expires after 24-48h) */}
+              {chatFilter === "all" && !searchQuery.trim() && activeOfficialBroadcasts.length > 0 && (() => {
+                const latest = activeOfficialBroadcasts[0];
+                const hrsLeft = Math.max(
+                  1,
+                  Math.ceil((new Date(latest.expiresAt).getTime() - Date.now()) / (60 * 60 * 1000)),
+                );
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (user?.id) {
+                        const nextSeen = Array.from(
+                          new Set([...seenOfficialIds, ...activeOfficialBroadcasts.map((b) => b.id)]),
+                        );
+                        setSeenOfficialIds(nextSeen);
+                        saveIdSet(`campushub_seen_official:${user.id}`, nextSeen);
+                      }
+                      setOfficialChannelOpen(true);
+                    }}
+                    className="flex w-full items-center gap-3 px-3.5 py-3 border-b border-border/40 bg-emerald-500/5 hover:bg-emerald-500/10 transition-colors text-left"
+                  >
+                    <div className="relative shrink-0">
+                      <div className="h-12 w-12 rounded-full bg-gradient-to-tr from-primary via-emerald-600 to-teal-500 flex items-center justify-center text-white font-bold shadow-xs">
+                        <ShieldCheck className="h-6 w-6" />
                       </div>
-                      <Badge variant="secondary" className="text-[10px] py-0 px-1.5 shrink-0">
-                        Channel
-                      </Badge>
+                      {hasUnreadOfficial && (
+                        <span className="absolute -top-0.5 -right-0.5 h-3.5 w-3.5 rounded-full bg-emerald-500 border-2 border-background animate-pulse" />
+                      )}
                     </div>
-                    <p className="truncate text-xs text-muted-foreground mt-0.5">
-                      Official announcements, escrow alerts &amp; support
-                    </p>
-                  </div>
-                </button>
-              )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1 min-w-0">
+                          <p className="truncate text-[15px] font-bold">CampusHub Official</p>
+                          <BadgeCheck className="w-4 h-4 text-primary shrink-0" />
+                        </div>
+                        <Badge variant="secondary" className="text-[10px] py-0 px-1.5 shrink-0 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                          Update · {hrsLeft}h left
+                        </Badge>
+                      </div>
+                      <p className="truncate text-xs text-foreground/85 font-medium mt-0.5">
+                        {latest.title}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })()}
 
               {/* WhatsApp Chat Rows */}
               {filteredConversations.length === 0 ? (
@@ -1743,12 +1878,58 @@ const Messages = () => {
           </div>
 
           <div className="p-4 space-y-3 max-h-[60vh] overflow-y-auto">
-            <div className="p-3.5 rounded-xl border border-primary/20 bg-primary/5 space-y-1.5">
-              <h4 className="font-semibold text-xs">CampusHub Safety &amp; Escrow</h4>
-              <p className="text-xs text-muted-foreground leading-relaxed">
-                All marketplace transactions are protected by SecurePay Escrow. Direct messages support 24h auto-delete and view-once secrets.
-              </p>
-            </div>
+            {activeOfficialBroadcasts.map((item) => {
+              const hrsLeft = Math.max(
+                1,
+                Math.ceil((new Date(item.expiresAt).getTime() - Date.now()) / (60 * 60 * 1000)),
+              );
+              return (
+                <div key={item.id} className="p-3.5 rounded-xl border border-primary/20 bg-primary/5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="font-semibold text-xs flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
+                      {item.title}
+                    </h4>
+                    <span className="text-[10px] text-muted-foreground">Auto-hides in {hrsLeft}h</span>
+                  </div>
+                  {item.body && (
+                    <p className="text-xs text-muted-foreground leading-relaxed whitespace-pre-line">
+                      {item.body}
+                    </p>
+                  )}
+                  {item.ctaUrl && (
+                    <Button
+                      size="sm"
+                      variant="link"
+                      className="h-auto p-0 text-xs text-primary"
+                      onClick={() => window.open(item.ctaUrl!, "_blank")}
+                    >
+                      {item.ctaText || "View Rollout Details"} →
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
+
+            <Button
+              size="sm"
+              variant="secondary"
+              className="w-full text-xs"
+              onClick={() => {
+                if (user?.id) {
+                  const nextDismissed = Array.from(
+                    new Set([...dismissedOfficialIds, ...activeOfficialBroadcasts.map((b) => b.id)]),
+                  );
+                  setDismissedOfficialIds(nextDismissed);
+                  saveIdSet(`campushub_dismissed_official:${user.id}`, nextDismissed);
+                }
+                setOfficialChannelOpen(false);
+                toast.info("Official rollout tucked away until the next update.");
+              }}
+            >
+              Got it — Hide until next announcement
+            </Button>
+
             <Button
               size="sm"
               variant="outline"

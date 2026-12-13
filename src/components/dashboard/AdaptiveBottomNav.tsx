@@ -109,9 +109,10 @@ export const AdaptiveBottomNav = (_props: AdaptiveBottomNavProps) => {
         window.dispatchEvent(new CustomEvent("campushub:refresh-feed"));
       }
     } else if (url === "/messages") {
-      window.dispatchEvent(new CustomEvent("campushub:reset-chat-selection"));
       if (active) {
-        window.scrollTo({ top: 0, behavior: "smooth" });
+        window.dispatchEvent(new CustomEvent("campushub:chats-tab-press"));
+      } else {
+        window.dispatchEvent(new CustomEvent("campushub:reset-chat-selection"));
       }
     } else if (active) {
       window.scrollTo({ top: 0, behavior: "smooth" });

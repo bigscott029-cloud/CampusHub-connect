@@ -1009,7 +1009,36 @@ const AdminPanel = () => {
                 <h2 className="text-lg font-semibold">Sponsored Campaigns &amp; Ads</h2>
                 <p className="text-sm text-muted-foreground">Manage user ad submissions, verify creative content, and approve live broadcasts.</p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    const pad = (n: number) => String(n).padStart(2, "0");
+                    const fmtLocal = (d: Date) =>
+                      `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+                    const now = new Date();
+                    const end = new Date(now.getTime() + 48 * 60 * 60 * 1000);
+                    setEditingAd(null);
+                    setAdForm({
+                      ...emptyAdForm,
+                      sponsor_name: "CampusHub Official",
+                      title: "New CampusHub Update Live",
+                      description: "",
+                      cta_text: "Open Feed",
+                      cta_url: "/feed",
+                      placement_slots: "official_channel",
+                      starts_at: fmtLocal(now),
+                      ends_at: fmtLocal(end),
+                      status: "active",
+                      payment_status: "paid",
+                      tier_price: "0",
+                    });
+                    setAdDialogOpen(true);
+                  }}
+                >
+                  <Megaphone className="mr-2 h-4 w-4 text-emerald-500" />
+                  Official Rollout (48h)
+                </Button>
                 <Button onClick={() => openAdDialog()}>
                   <Plus className="mr-2 h-4 w-4" />
                   New Ad
@@ -1376,8 +1405,8 @@ const AdminPanel = () => {
             </div>
             <div className="space-y-2 md:col-span-2">
               <Label>Placement Slots</Label>
-              <Input value={adForm.placement_slots} onChange={(event) => setAdForm({ ...adForm, placement_slots: event.target.value })} placeholder="popup,marketplace,hostel" />
-              <p className="text-xs text-muted-foreground">Use comma-separated slots: popup, marketplace, hostel, inline.</p>
+              <Input value={adForm.placement_slots} onChange={(event) => setAdForm({ ...adForm, placement_slots: event.target.value })} placeholder="popup,marketplace,hostel,official_channel" />
+              <p className="text-xs text-muted-foreground">Use comma-separated slots: popup, marketplace, hostel, inline, or official_channel (ephemeral Chats rollout).</p>
             </div>
             <div className="space-y-2">
               <Label>Target</Label>

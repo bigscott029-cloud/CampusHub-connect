@@ -44,7 +44,7 @@ const PERSONA_CONFIGS: Record<AudiencePersona, PersonaConfig> = {
     icon: School,
     headline: "Everything for Your Campus Life",
     subheadline: "Real-time campus gists, roommate matchers, exam alerts, and student gear trading.",
-    bgGradient: "from-blue-950/80 via-slate-950/90 to-black",
+    bgGradient: "from-blue-950/45 via-slate-950/35 to-black/75",
     // Unsplash curated warm campus student life photography
     bgImage: "https://images.unsplash.com/photo-1523240795612-9a054b0db644?auto=format&fit=crop&w=1600&q=80",
     accentColor: "from-blue-500 to-indigo-500",
@@ -58,7 +58,7 @@ const PERSONA_CONFIGS: Record<AudiencePersona, PersonaConfig> = {
     icon: Store,
     headline: "Commercial Campus Command Center",
     subheadline: "Post hostel units, list marketplace inventory, sponsor ads, and close buyer inquiries.",
-    bgGradient: "from-amber-950/80 via-zinc-950/90 to-black",
+    bgGradient: "from-amber-950/45 via-zinc-950/35 to-black/75",
     // Unsplash modern commerce/office setting
     bgImage: "https://images.unsplash.com/photo-1497366216548-37526070297c?auto=format&fit=crop&w=1600&q=80",
     accentColor: "from-amber-500 to-orange-500",
@@ -72,7 +72,7 @@ const PERSONA_CONFIGS: Record<AudiencePersona, PersonaConfig> = {
     icon: Users,
     headline: "Your Campus Neighborhood in Real-Time",
     subheadline: "Connect with fellow peers, join university clubs, follow state trends, and share laughs.",
-    bgGradient: "from-emerald-950/80 via-slate-950/90 to-black",
+    bgGradient: "from-emerald-950/45 via-slate-950/35 to-black/75",
     // Friends together laughing happily with smartphones
     bgImage: "https://images.unsplash.com/photo-1529156069898-49953e39b3ac?auto=format&fit=crop&w=1600&q=80",
     accentColor: "from-emerald-500 to-teal-500",
@@ -86,7 +86,7 @@ const PERSONA_CONFIGS: Record<AudiencePersona, PersonaConfig> = {
     icon: Compass,
     headline: "Your Campus, Connected Together",
     subheadline: "The modern operating system for Nigerian universities, polytechnics, and colleges.",
-    bgGradient: "from-purple-950/80 via-slate-950/90 to-black",
+    bgGradient: "from-purple-950/45 via-slate-950/35 to-black/75",
     bgImage: "https://images.unsplash.com/photo-1541339907198-e08756dedf3f?auto=format&fit=crop&w=1600&q=80",
     accentColor: "from-purple-500 to-pink-500",
     primaryActionLabel: "Explore Campuses",
@@ -228,16 +228,16 @@ export const PWASplashScreen = ({ onDismiss, forceShow = false }: PWASplashScree
             <motion.div
               key={config.bgImage}
               initial={{ scale: 1.08, opacity: 0 }}
-              animate={{ scale: 1, opacity: 0.38 }}
+              animate={{ scale: 1, opacity: 0.78 }}
               exit={{ opacity: 0 }}
               transition={{ duration: 1.2, ease: "easeOut" }}
               className="absolute inset-0 bg-cover bg-center pointer-events-none"
               style={{ backgroundImage: `url(${config.bgImage})` }}
             />
 
-            {/* Gradient Overlays for optimal readability & mood */}
-            <div className={`absolute inset-0 bg-gradient-to-t ${config.bgGradient} opacity-95 pointer-events-none`} />
-            <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-blue-900/20 via-transparent to-black pointer-events-none" />
+            {/* Balanced Gradient Overlays so photos stay clearly visible while keeping text crisp */}
+            <div className={`absolute inset-0 bg-gradient-to-t ${config.bgGradient} opacity-65 pointer-events-none`} />
+            <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-blue-900/15 via-transparent to-black/55 pointer-events-none" />
 
             {/* TOP HEADER: Logo & Close/Skip button */}
             <div className="relative z-10 flex items-center justify-between">

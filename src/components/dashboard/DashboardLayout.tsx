@@ -1,6 +1,6 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { Outlet, useLocation } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import DashboardSidebar from "@/components/dashboard/DashboardSidebar";
 import CampusAIButton from "@/components/ai/CampusAIButton";
@@ -14,21 +14,43 @@ import { useAuth } from "@/hooks/useAuth";
 import useInactivityLogout from "@/hooks/useInactivityLogout";
 import { supabase } from "@/integrations/supabase/client";
 import { fetchUnreadMessagesTotal, UNREAD_SYNC_EVENT } from "@/lib/chatReadState";
+import { usePresenceHeartbeat } from "@/lib/presence";
 
 const DashboardLayout = () => {
   const { user, isEmailVerified, gracePeriodDaysRemaining } = useAuth();
   const location = useLocation();
+  const queryClient = useQueryClient();
   const isFeedPage = location.pathname === "/feed";
+  const isMessagesPage = location.pathname === "/messages";
+  const hasDedicatedPullRefresh = isFeedPage || isMessagesPage;
   useInactivityLogout();
+  usePresenceHeartbeat(user?.id);
   const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [adModalOpen, setAdModalOpen] = useState(false);
   const [hideBanner, setHideBanner] = useState(false);
   const [headerVisible, setHeaderVisible] = useState(true);
+  const [globalPullDistance, setGlobalPullDistance] = useState(0);
+  const [globalPulling, setGlobalPulling] = useState(false);
+  const [globalRefreshing, setGlobalRefreshing] = useState(false);
 
   const lastScrollY = useRef(0);
   const touchStartX = useRef<number | null>(null);
   const touchStartY = useRef<number | null>(null);
+  const pullStartYRef = useRef<number | null>(null);
+  const pullDistanceRef = useRef(0);
+
+  const triggerGlobalRefresh = useCallback(async () => {
+    if (globalRefreshing) return;
+    setGlobalRefreshing(true);
+    try {
+      await queryClient.invalidateQueries();
+    } finally {
+      setTimeout(() => {
+        setGlobalRefreshing(false);
+      }, 650);
+    }
+  }, [globalRefreshing, queryClient]);
 
   const displayName = user?.user_metadata?.display_name || user?.email?.split("@")[0] || "U";
   const avatarUrl = user?.user_metadata?.avatar_url as string | undefined;
@@ -146,6 +168,66 @@ const DashboardLayout = () => {
     };
   }, []);
 
+  // Global animated Hub pull-to-refresh for dashboard pages without a custom pull handler
+  useEffect(() => {
+    if (hasDedicatedPullRefresh) {
+      setGlobalPullDistance(0);
+      setGlobalPulling(false);
+      pullStartYRef.current = null;
+      return;
+    }
+
+    const PULL_THRESHOLD = 72;
+    const onStart = (e: TouchEvent) => {
+      if (window.scrollY > 2 || globalRefreshing || e.touches.length !== 1) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select, [data-no-pull-refresh]")) return;
+      pullStartYRef.current = e.touches[0].clientY;
+    };
+    const onMove = (e: TouchEvent) => {
+      if (pullStartYRef.current === null || globalRefreshing) return;
+      if (window.scrollY > 2) {
+        pullStartYRef.current = null;
+        pullDistanceRef.current = 0;
+        setGlobalPullDistance(0);
+        setGlobalPulling(false);
+        return;
+      }
+      const delta = e.touches[0].clientY - pullStartYRef.current;
+      if (delta > 12) {
+        const damped = Math.min(110, Math.round((delta - 12) * 0.55));
+        pullDistanceRef.current = damped;
+        setGlobalPulling(true);
+        setGlobalPullDistance(damped);
+      } else {
+        pullDistanceRef.current = 0;
+        setGlobalPullDistance(0);
+      }
+    };
+    const onEnd = () => {
+      if (pullStartYRef.current === null) return;
+      pullStartYRef.current = null;
+      setGlobalPulling(false);
+      const dist = pullDistanceRef.current;
+      pullDistanceRef.current = 0;
+      setGlobalPullDistance(0);
+      if (dist >= PULL_THRESHOLD) {
+        void triggerGlobalRefresh();
+      }
+    };
+
+    window.addEventListener("touchstart", onStart, { passive: true });
+    window.addEventListener("touchmove", onMove, { passive: true });
+    window.addEventListener("touchend", onEnd, { passive: true });
+    window.addEventListener("touchcancel", onEnd, { passive: true });
+    return () => {
+      window.removeEventListener("touchstart", onStart);
+      window.removeEventListener("touchmove", onMove);
+      window.removeEventListener("touchend", onEnd);
+      window.removeEventListener("touchcancel", onEnd);
+    };
+  }, [hasDedicatedPullRefresh, globalRefreshing, triggerGlobalRefresh]);
+
   return (
     <SidebarProvider>
       <div className="min-h-screen flex w-full max-w-full bg-background overflow-x-clip pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
@@ -247,6 +329,30 @@ const DashboardLayout = () => {
               isFeedPage ? "px-0 sm:px-4 md:px-6 md:py-4" : "px-3 sm:px-4 md:p-6 lg:p-8"
             }`}
           >
+            {!hasDedicatedPullRefresh && (globalRefreshing || globalPullDistance > 0) && (
+              <div
+                aria-hidden={!globalRefreshing && globalPullDistance === 0}
+                style={{ height: globalRefreshing ? 72 : globalPullDistance }}
+                className={`flex flex-col items-center justify-center overflow-hidden bg-gradient-to-b from-primary/5 to-transparent ${
+                  globalPulling ? "" : "transition-[height] duration-300 ease-out"
+                }`}
+              >
+                <img
+                  src="/hub-refresh-logo.png"
+                  alt="Refreshing CampusHub"
+                  className={`h-9 w-auto object-contain select-none ${
+                    globalRefreshing ? "animate-hub-refresh" : ""
+                  }`}
+                />
+                <span className="mt-1 text-[10px] font-semibold text-muted-foreground">
+                  {globalRefreshing
+                    ? "Refreshing..."
+                    : globalPullDistance >= 72
+                      ? "Release to refresh"
+                      : "Pull to refresh"}
+                </span>
+              </div>
+            )}
             <Outlet />
           </div>
 

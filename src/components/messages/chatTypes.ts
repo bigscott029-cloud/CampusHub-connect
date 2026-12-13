@@ -14,6 +14,9 @@ export interface ConversationView {
   time: string;
   unread: number;
   isOnline?: boolean;
+  presenceState?: "online" | "recent" | "offline";
+  presenceLabel?: string;
+  lastActiveAt?: string | null;
 }
 
 export interface MessageView {
